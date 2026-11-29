@@ -133,7 +133,7 @@ def main(argv=None):
             if not isinstance(event, dict):
                 raise ValueError()
             result = handle_event(event, config_path(), acceptance=gate)
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):  # RecursionError: an event nested past the limit
             # The gate never blocks on its own failure: no decision, the turn ends.
             result = {} if gate else {"systemMessage": "Provost: invalid hook input; no handoff saved."}
         print(json.dumps(result, ensure_ascii=True))

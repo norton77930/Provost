@@ -58,6 +58,11 @@ EDIT_TOKENS = (b'"Edit"', b'"Write"', b'"NotebookEdit"', b'"is_error"')
 GUIDE = "%s, section Acceptance gates" % (Path(__file__).resolve().parents[2] / "docs" / "native-handoff.md")
 
 
+class CheckerFailed(str):
+    """A gate state or file problem that the checker's own failure caused. It reads as the plain text; the type
+    is what _reason() asks, so a file name that holds the wording of a failure cannot pass for one."""
+
+
 class Malformed(ValueError):
     """An acceptance file that does not match the schema; the message names the first problem."""
 
@@ -120,7 +125,7 @@ def check(event, config_path=None):
                 try:
                     state = unmet_state(item, edited, event["cwd"], tree)
                 except Exception as exc:  # one gate that cannot be judged is stale and named, the rest are judged
-                    state = JUDGE_FAILED + type(exc).__name__
+                    state = CheckerFailed(JUDGE_FAILED + type(exc).__name__)
                 if state:
                     held.append((item["id"], state))
             if held:
@@ -291,21 +296,25 @@ def _files_changed(gate, cwd):
     try:
         current = digest(gate["files"], cwd)
     except Exception as exc:  # any failure is a changed state: the files that cannot be digested are named, in any order
-        return "%s (%s, now %s)" % (reason, _digest_problems(gate["files"], cwd, exc), _readable_digest(gate["files"], cwd))
+        problems, failed = _digest_problems(gate["files"], cwd, exc)
+        text = "%s (%s, now %s)" % (reason, problems, _readable_digest(gate["files"], cwd))
+        return CheckerFailed(text) if failed else text
     return None if current == gate["digest"] else "%s (now %s)" % (reason, current[:SHORT_DIGEST])
 
 
 def _digest_problems(files, cwd, failure):
     """Which of files cannot be digested and why, each tried alone so that the answer does not depend on the
     order they sort in (see _problem()). When every file reads fine alone (one that changed between the two
-    reads), the failure of the whole digest is named instead. Never raises."""
+    reads), the failure of the whole digest is named instead. Returns the text and whether any problem was the
+    checker's own failure (a CheckerFailed one). Never raises."""
     problems = []
     for name in files:
         try:
             digest([name], cwd)
         except Exception as exc:
             problems.append(_problem(name, exc))
-    return ", ".join(problems) or _problem(None, failure)
+    problems = problems or [_problem(None, failure)]
+    return ", ".join(problems), any(isinstance(problem, CheckerFailed) for problem in problems)
 
 
 def _problem(name, exc):
@@ -317,7 +326,8 @@ def _problem(name, exc):
     if isinstance(exc, OSError):
         where = exc.filename if isinstance(exc.filename, str) else name
         return "%s unreadable" % (_shown(where) if where is not None else "a file")
-    return "%s %s%s)" % (_shown(name) if name is not None else "a file", DIGEST_FAILED, type(exc).__name__)
+    return CheckerFailed("%s %s%s)" % (_shown(name) if name is not None else "a file", DIGEST_FAILED,
+                                       type(exc).__name__))
 
 
 def _shown(name):
@@ -700,8 +710,9 @@ def _when(text):
 
 def _checker_failed(state):
     """True for a gate state that the checker's own failure caused, which rerunning and restamping cannot clear:
-    it could not judge the gate, or the digest of its files raised something but OSError or ValueError."""
-    return state.startswith(JUDGE_FAILED) or DIGEST_FAILED in state
+    it could not judge the gate, or the digest of its files raised something but OSError or ValueError. The
+    state says so by its type, never by its wording: a file name is part of the text."""
+    return isinstance(state, CheckerFailed)
 
 
 def _reason(unmet, malformed, push):

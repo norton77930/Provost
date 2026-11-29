@@ -269,6 +269,17 @@ def validate_payload(payload, version=RECORD_SCHEMA):
     _check_size(payload)
 
 
+def validate_stored_payload(payload, version):
+    """validate_payload for a card read back from the store: a failure's detail says the stored card is at fault,
+    not the input of the command that read it."""
+    try:
+        validate_payload(payload, version)
+    except StoreError as exc:
+        if not exc.detail:
+            raise
+        raise StoreError(str(exc), "stored card: " + exc.detail, exc.extra) from None
+
+
 def _check_size(payload):
     try:
         if len(encoded(payload)) > MAX_PAYLOAD:
@@ -428,7 +439,7 @@ def _read(root, path, session, kind, *, checked=None, loaded=None):
     body = {k: v for k, v in data.items() if k != "checksum"}
     if checksum != hashlib.sha256(encoded(body)).hexdigest():
         raise StoreError("CORRUPT_RECORD")
-    validate_payload(data.get("payload"), data["schema_version"])
+    validate_stored_payload(data.get("payload"), data["schema_version"])
     if "adopted_at" in data:
         _when(data["adopted_at"])
     if kind == "snapshot":
@@ -460,7 +471,7 @@ def _check_other_cards(ws, data, session):
                 or card.get("schema_version") not in (1, 2) or isinstance(card.get("schema_version"), bool)
                 or not isinstance(card.get("revision"), str) or not ID.fullmatch(card["revision"])):
             raise StoreError("CORRUPT_RECORD")
-        validate_payload(card.get("payload"), card["schema_version"])
+        validate_stored_payload(card.get("payload"), card["schema_version"])
         _when(card.get("recorded_at"))
         if "adopted_at" in card:
             _when(card["adopted_at"])

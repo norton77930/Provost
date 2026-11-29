@@ -145,12 +145,12 @@ def _parse(raw):
         try:
             # The hook clips text by character; a non-UTF-8 locale can split a multibyte one.
             item = json.loads(line.decode("utf-8", errors="replace"))
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: a line nested past the limit
             invalid += 1
             continue
         try:
             encoded(item)  # a lone surrogate escape loads but could never be written to facts.json
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: loads fit under the limit, json.dumps did not
             invalid += 1
             continue
         if _valid(item):

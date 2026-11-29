@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import handoff_home
 from .store import (CHAINS, ID, REMOVED, REPO_DIR_CHARS, StoreError, Workspace, _archive_path, _parse_log,
-                    _read, _when, digest, encoded, guard, newest_entries, snapshot_cards, validate_payload)
+                    _read, _when, digest, encoded, guard, newest_entries, snapshot_cards, validate_stored_payload)
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
@@ -81,7 +81,7 @@ def _archive_file(home, repo, path):
             or raw.get("kind") != "record" or not isinstance(raw.get("session_id"), str)
             or raw.get("checksum") != hashlib.sha256(encoded(body)).hexdigest()):
         raise StoreError("CORRUPT_RECORD")
-    validate_payload(raw.get("payload"), raw["schema_version"])
+    validate_stored_payload(raw.get("payload"), raw["schema_version"])
     if _archive_path(path.parent, raw["payload"]["work_id"]).name != path.name:
         raise StoreError("RECORD_IDENTITY_MISMATCH")
     return raw

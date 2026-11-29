@@ -112,6 +112,50 @@ class DigestFailureTests(ReviewFilesCase):  # P2
         self.assertIn("Run each unmet gate's check", reason)
         self.assertNotIn("acceptance checker itself failed", reason)
 
+    def test_a_file_name_that_holds_the_digest_failure_wording_does_not_get_the_report_it_hint(self):  # #165
+        name = str(self.root / "odd could not be digested (x).py")  # missing: an ordinary stale gate
+        self.acceptance("feature.json", [self.review([name])])
+        reason = self.stop()["reason"]
+        self.assertIn("could not be digested (x).py unreadable", reason)
+        self.assertIn("Run each unmet gate's check", reason)
+        self.assertNotIn("acceptance checker itself failed", reason)
+
+    def test_the_fallback_reasons_name_no_file_when_the_failure_names_none(self):  # #165 pins, #164 fallback branches
+        from provost_runtime import acceptance
+        real = acceptance.digest
+        for name in ("aaa.py", "zzz.py"):
+            (self.root / name).write_text("x", encoding="utf-8")
+        for exc, expected in ((ValueError("boom"), "(an invalid file name, now "),
+                              (TypeError("boom"), "(a file could not be digested (TypeError), now ")):
+            with self.subTest(type(exc).__name__):
+                def digest(names, cwd=None):
+                    if len(names) > 1:  # only the whole-list digest fails; each file alone reads fine
+                        raise exc
+                    return real(names, cwd)
+                with mock.patch("provost_runtime.acceptance.digest", side_effect=digest):
+                    state = acceptance.unmet_state(self.review(["aaa.py", "zzz.py"]), None, str(self.root))
+                self.assertIn("stale: reviewed files changed since the review " + expected, state)
+
+    def test_the_no_file_type_error_fallback_is_a_checker_failure_with_the_report_it_hint(self):  # #165 pin
+        from provost_runtime import acceptance
+        real = acceptance.digest
+        for name in ("aaa.py", "zzz.py"):
+            (self.root / name).write_text("x", encoding="utf-8")
+
+        def digest(names, cwd=None):
+            if len(names) > 1:  # only the whole-list digest fails; each file alone reads fine
+                raise TypeError("boom")
+            return real(names, cwd)
+        with mock.patch("provost_runtime.acceptance.digest", side_effect=digest):
+            state = acceptance.unmet_state(self.review(["aaa.py", "zzz.py"]), None, str(self.root))
+            self.assertIsInstance(state, acceptance.CheckerFailed)
+            self.acceptance("feature.json", [self.review(["aaa.py", "zzz.py"])])
+            reason = self.stop()["reason"]
+        self.assertIn("a file could not be digested (TypeError)", reason)
+        self.assertIn("acceptance checker itself failed", reason)
+        self.assertIn("report it as a bug", reason)
+        self.assertNotIn("Run each unmet gate's check", reason)
+
 
 class CheckerFailureHintTests(AcceptanceCase):  # N3
     def test_a_gate_that_could_not_be_judged_gets_a_report_it_hint_not_the_rerun_hint(self):

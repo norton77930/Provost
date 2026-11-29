@@ -251,6 +251,19 @@ class FoldTests(FactsCase):
         self.write("[]")
         self.assertEqual(self.fold(repo)["spool_errors"], 6)
 
+    def test_nested_spool_line_is_skipped_like_a_malformed_one(self):
+        repo = self.repo("a")
+        first = self.edit(repo / "x.py", self.now - 9, repo)
+        later = self.edit(repo / "y.py", self.now - 8, repo)
+        self.write(first, "[" * 100000 + "]" * 100000, later)  # json raises RecursionError, not ValueError
+        data = self.fold(repo)
+        self.assertEqual((data["spool_errors"], data["events_captured"], len(data["files"])), (1, 2, 2))
+
+    def test_a_line_nested_near_the_recursion_limit_never_raises_from_parse(self):  # #165: loads, then encoded may fail
+        for depth in range(900, 1100):
+            events, invalid = facts._parse(b"[" * depth + b"]" * depth)
+            self.assertEqual((events, invalid), ([], 1), depth)
+
     def test_lone_surrogate_line_is_counted_and_the_spool_released(self):
         repo = self.repo("a")
         bad = json.dumps(self.agent("implementer", self.now - 9, repo))[:-1] + ',"desc":"x\\ud83d"}'

@@ -1221,7 +1221,8 @@ answers at every main-turn end:
   the platform cannot show as local time is named by its ISO text in the reason. A
   gate stale with `could not be judged, <error class>` and a file malformed with
   `could not be read (<error class>)` mean the check itself failed, so rerunning or
-  fixing the JSON cannot clear them, and neither can a review gate stale with
+  fixing the JSON cannot clear them, and neither can a gate of any kind that lists
+  `files` (review, machine, live or visual) stale with
   `<name> could not be digested (<error class>)`: the reason carries a hint of its
   own, to report the error class as a bug. A transcript line nested too deeply for the JSON parser
   is skipped like any unreadable line. It
