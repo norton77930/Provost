@@ -434,7 +434,8 @@ class InspectGitTests(FactsCase):
                                ("## No commits yet on trunk", "trunk"),
                                ("## Initial commit on trunk", "trunk"),
                                ("## No commits yet on main...origin/main [gone]", "main"),
-                               ("## Initial commit on main...origin/main [gone]", "main")):
+                               ("## Initial commit on main...origin/main [gone]", "main"),
+                               ("## ", None)):  # git never prints it: pinned as "no branch", not an error
             git, calls = self.fake(header + "\0")
             entry, _, fresh = facts._inspect(git, self.entry(branch="old"))
             self.assertEqual((entry["branch"], entry["dirty"], entry["dirty_total"], entry["error"], fresh),
@@ -448,6 +449,34 @@ class InspectGitTests(FactsCase):
         self.assertEqual(entry["dirty"], [{"status": "??", "path": "## odd"}, {"status": "R ", "path": "c d"},
                                           {"status": " M", "path": "x.py"}])
         self.assertEqual((entry["dirty_total"], fresh), (3, entry["dirty"]))
+
+    def test_a_rename_in_either_column_skips_its_source_path_field(self):
+        # git status -z gives a rename's source in its own field, also for " R" (intent-to-add).
+        for code in ("R ", " R", "RM", "C ", " C"):
+            git, _ = self.fake("## main\0%s new.py\0old.py\0 M x.py\0" % code)
+            entry, _, _ = facts._inspect(git, self.entry())
+            self.assertEqual(entry["dirty"], [{"status": code, "path": "new.py"}, {"status": " M", "path": "x.py"}], code)
+            self.assertEqual(entry["dirty_total"], 2, code)
+
+    def test_a_worktree_column_rename_against_real_git(self):
+        repo = self.repo("rename")
+        self.commit(repo, "content", self.now - 60, "old.py")
+        os.rename(repo / "old.py", repo / "new.py")
+        self.git("add", "-N", "new.py", cwd=repo)
+        raw = subprocess.run(["git", "status", "--porcelain=v1", "-z"], cwd=repo, capture_output=True, text=True).stdout
+        self.assertIn(" R new.py\0old.py\0", raw)  # git itself emits the worktree-column rename with a source field
+        entry = facts._inspect(facts._Git(), self.entry(repo))[0]
+        self.assertEqual(entry["dirty"], [{"status": " R", "path": "new.py"}])
+        self.assertEqual(entry["dirty_total"], 1)
+
+    def test_status_output_cut_short_is_a_git_failure(self):
+        previous = {"branch": "old", "dirty": [{"status": " M", "path": "kept.py"}], "dirty_total": 3}
+        for status in ("## main\0 M a.py\0 M b", "## main", "## main\0 M a.py"):
+            git, _ = self.fake(status)
+            entry, _, fresh = facts._inspect(git, self.entry(**previous))
+            self.assertEqual({k: entry[k] for k in ("branch", "dirty", "dirty_total", "error")},
+                             dict(previous, error="GIT_FAILED"), status)
+            self.assertEqual(fresh, [], status)
 
     def test_branch_and_dirty_fail_together_and_keep_the_previous_values(self):
         previous = {"branch": "old", "dirty": [{"status": " M", "path": "kept.py"}], "dirty_total": 3}
@@ -478,6 +507,10 @@ class InspectGitTests(FactsCase):
         self.assertEqual(inspect(clone), ("feat/x", None))
         self.git("checkout", "-q", "--detach", cwd=clone)
         self.assertEqual(inspect(clone), ("HEAD", None))
+        # A branch named like a tag keeps its own name (rev-parse --abbrev-ref would say heads/v1).
+        self.git("tag", "v1", cwd=clone)
+        self.git("checkout", "-q", "-b", "v1", cwd=clone)
+        self.assertEqual(inspect(clone), ("v1", None))
         empty = self.root / "empty"
         empty.mkdir()
         self.git("init", "-q", "-b", "trunk", cwd=empty)
@@ -489,6 +522,7 @@ class InspectGitTests(FactsCase):
         unborn = self.root / "unborn"
         self.git("clone", "-q", str(bare), str(unborn))
         name = self.git("symbolic-ref", "--short", "HEAD", cwd=unborn)
+        self.assertIn("...origin/" + name, self.git("status", "--porcelain=v1", "--branch", cwd=unborn))
         self.assertEqual(inspect(unborn), (name, "GIT_FAILED"))
 
 

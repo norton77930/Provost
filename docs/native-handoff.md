@@ -114,7 +114,7 @@ Runtimes older than this key reject it as `INVALID_CONFIG`, which disables hando
 everywhere: add it only after installing a runtime that supports it, and remove it
 before rolling back to an older one.
 
-## Read status before writing
+## Read status for a session's first save
 
 In Bash (Git Bash on Windows), quote each argument:
 
@@ -235,7 +235,8 @@ bash "<runtime>/hooks/runtime" record --workspace "<root>" --session "<session>"
 The result contains the new `revision`: it is the `--expected` of the next record of
 the same work_id, so `status` is needed only for a session's first save, after a
 compaction or resume, on a conflict, or for another work_id. `record` also reads the
-payload from stdin when `--input` is omitted, for callers outside a worktree guard.
+payload from stdin when `--input` is omitted, for callers outside a worktree guard
+(scripts and tests that run it directly).
 
 `--join` is only for a first record of a work that other sessions have logged (see
 Joining work below); leave it out otherwise.
@@ -361,7 +362,7 @@ a session that never saw the conversation understands them:
   latest entry of its chain; record a changed verification state with new evidence
   whose `updates` names the earlier entry. Old entries are never edited.
 
-The example under [Read status before writing](#read-status-before-writing) follows
+The example under [Read status for a session's first save](#read-status-for-a-sessions-first-save) follows
 these rules.
 
 ### Joining work
@@ -1245,7 +1246,9 @@ the session's leftover `.pushes` and `.seen` files survive. The bash part of the
 exits before Python runs when that directory is gone or holds no `*.json` file, so a
 clean `Stop` cannot delete them. The person's next prompt empties `.pushes`; `.seen` stays
 until `prune` removes it once it is stale, so a file that was deleted (not closed) and is
-later recreated at the same path with the same all-stale state is not blocked again.
+later recreated at the same path with the same all-stale state is not blocked again
+once the push count reads zero; while the count is above zero (within one episode) the
+file blocks again, within the three-push budget.
 
 **A verdict covers content, not a time.** A `machine`, `live` or `visual` gate with
 status `pass` is judged by the first of these that applies:

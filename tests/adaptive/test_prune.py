@@ -484,8 +484,8 @@ class ExpiredPruneTests(FixtureCase):
 
         writer = threading.Thread(target=write)
 
-        def read_then_pause(root, session, kind):
-            found = real_collection(root, session, kind)
+        def read_then_pause(root, session, kind, **kwargs):  # work_states passes checked= and loaded=
+            found = real_collection(root, session, kind, **kwargs)
             if threading.current_thread() is writer:
                 read.set()
                 go.wait(10)

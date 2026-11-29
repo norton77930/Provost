@@ -2,6 +2,8 @@
 import json
 import os
 import shutil
+import stat
+import unittest
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,20 +18,21 @@ BASE = datetime(2026, 11, 1, tzinfo=timezone.utc)
 
 
 def make_link(target, link, *, directory=True):
-    """Symlink, or on Windows without symlink rights a junction (directories only).
-    Returns False when neither can be created."""
-    try:
-        os.symlink(target, link, target_is_directory=directory)
-        return True
-    except OSError:
-        if not directory:
-            return False
+    """A link to target. A directory link is a junction on Windows (a reparse point that is not a
+    symlink, which needs no rights and is the half of `guard` a symlink never reaches), else a
+    symlink. Returns False when none can be created."""
+    if directory and os.name == "nt":
         try:
             import _winapi
             _winapi.CreateJunction(str(target), str(link))
             return True
         except (ImportError, AttributeError, OSError):
-            return False
+            pass
+    try:
+        os.symlink(target, link, target_is_directory=directory)
+        return True
+    except OSError:
+        return False
 
 
 class WorkStatesGuardTests(FixtureCase):
@@ -209,14 +212,28 @@ class WorkStatesGuardTests(FixtureCase):
         before) and a missing path on Windows (skipped as before), with or without `checked`."""
         regular = handoff_home() / "file"
         regular.write_text("x", encoding="utf-8")
-        for checked in (None, set()):
-            with self.subTest(checked=checked):
+        for label, kwargs in (("default", {}), ("none", {"checked": None}), ("set", {"checked": set()})):
+            with self.subTest(checked=label):
                 if os.name == "nt":
-                    self.assertIsNone(store.guard(handoff_home(), regular / "child", checked=checked))
+                    self.assertIsNone(store.guard(handoff_home(), regular / "child", **kwargs))
                 else:
                     with self.assertRaises(NotADirectoryError):
-                        store.guard(handoff_home(), regular / "child", checked=checked)
-                self.assertFalse(checked)  # a file is never remembered as checked
+                        store.guard(handoff_home(), regular / "child", **kwargs)
+                self.assertFalse(kwargs.get("checked"))  # a file is never remembered as checked
+
+    @unittest.skipUnless(os.name == "nt", "a junction is a Windows reparse point")
+    def test_guard_refuses_a_junction(self):
+        """A junction is not S_ISLNK: only the reparse-point attribute in `guard` can refuse it."""
+        import _winapi
+        target = self.outside / "junction-target"
+        target.mkdir()
+        link = handoff_home() / "junction"
+        _winapi.CreateJunction(str(target), str(link))
+        self.assertFalse(stat.S_ISLNK(link.lstat().st_mode))
+        for path in (link, link / "child"):
+            with self.subTest(path=path.name), self.assertRaises(StoreError) as caught:
+                store.guard(handoff_home(), path)
+            self.assertEqual(str(caught.exception), "LINKED_STORAGE")
 
     # --- the work of one call --------------------------------------------------------------
 

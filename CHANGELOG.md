@@ -441,6 +441,7 @@ and the plugin distribution are archived at tag `archive/tier2-foreman`.
   `claim`), and only falls back to the first commit within 3h after the dispatch
   (`window`) when the claim names none; main usually commits before it dispatches the
   review, so the window rule attributed defects to the next commit.
+- `facts` (#120): a rename or copy reported in the worktree column (` R`, as `git add -N` produces) no longer reads its source path as a dirty entry, and `git status -z` output cut short before its final NUL is a git failure that keeps the previous branch, as the acceptance check already did. The session-start text says `--expected` takes the full JSON `revision` value, not the 12-character echo; the operations guide renames "Read status before writing" to "Read status for a session's first save" and says when a deleted and recreated acceptance file blocks again.
 - Acceptance `review` gates go stale (#71): code changed after `code-reviewer` passed
   no longer ships as reviewed. A review gate can record `files` and `digest` (both or
   neither) from the new `runtime digest [--cwd <dir>] <path>...` command; a passed gate
