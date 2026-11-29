@@ -218,9 +218,9 @@ def settings_status(config):
     async-duplicate: all are present, but an async acceptance-gate entry runs beside the sync one;
     unknown: the file cannot be read or is not valid JSON.
     problems: (event, hook, kind, by_hand, expected) per registration that is not satisfied, in REGISTRATIONS
-    order; kind is missing, matcher or sync (see _problem); by_hand is True when setup would leave it as it
-    is; expected is the registered matcher or sync mode ("sync" or "async") for matcher and sync, taken from
-    REGISTRATIONS, never from the file, and None for missing.
+    order; kind is missing, matcher, sync or duplicate (see _problem); by_hand is True when setup would leave
+    it as it is; expected is the registered matcher or sync mode ("sync" or "async") for matcher, sync and
+    duplicate, taken from REGISTRATIONS, never from the file, and None for missing.
     shape: a short description when the file has a shape that setup refuses (the top level is not an object, or
     "hooks" is not, or the nesting is too deep for setup to write the file back), else None; it is reported only
     where setup would have to write (not-registered, async-duplicate), and a wrong-shaped file also reports
@@ -248,7 +248,8 @@ def settings_status(config):
     for event, matcher, name, extra in REGISTRATIONS:
         kind = _problem(hooks.get(event), matcher, name, extra.get("async") is True)
         if kind:
-            expected = {"missing": None, "matcher": matcher, "sync": "async" if extra.get("async") else "sync"}[kind]
+            mode = "async" if extra.get("async") else "sync"
+            expected = {"missing": None, "matcher": matcher, "sync": mode, "duplicate": mode}[kind]
             problems.append((event, name, kind, _registered(hooks.get(event), name), expected))
     if problems:
         return "not-registered", problems, shape
@@ -260,7 +261,7 @@ def settings_status(config):
 
 def _problem(groups, matcher, name, is_async):
     """None when groups satisfies the registration (matcher, hook <name>, is_async), else the first of
-    "missing" (no entry runs the hook), "matcher" or "sync" (see below) that applies.
+    "missing" (no entry runs the hook), "matcher", "sync" or "duplicate" (see below) that applies.
     A registration with matcher None (UserPromptSubmit, Stop: the event ignores the field) accepts any
     group matcher. Otherwise the alternatives of the registered matcher (split on "|") must all be covered
     by the union of what the matchers of the groups that run the hook cover: an absent, empty or "*"
@@ -268,7 +269,9 @@ def _problem(groups, matcher, name, is_async):
     alternatives (split on "|" and ","); any other value, such as a regular expression, covers nothing,
     because check does not evaluate regular expressions (it reports "matcher" and leaves it to the user).
     "sync" means the matcher is covered, but not by the entries that have the registered sync mode
-    ("async": true exactly when is_async)."""
+    ("async": true exactly when is_async). "duplicate" means the registration is satisfied, but an entry
+    with the other sync mode runs the same hook beside it; setup never changes such a hook, so the user
+    removes the extra entry. The acceptance gate (SYNC_HOOKS) is exempt: setup drops its async duplicate."""
     runs = [(group, hook) for group in groups if isinstance(group, dict) and isinstance(group.get("hooks"), list)
             for hook in group["hooks"]
             if isinstance(hook, dict) and any(_ends_with(text, f"{RUNTIME}/hooks/{name}") for text in _strings(hook))
@@ -289,7 +292,19 @@ def _problem(groups, matcher, name, is_async):
     if not covered(runs):
         return "matcher"
     moded = [(g, h) for g, h in runs if (h.get("async") is True) == is_async]
-    return None if moded and covered(moded) else "sync"
+    if not (moded and covered(moded)):
+        return "sync"
+    return "duplicate" if name not in SYNC_HOOKS and len(moded) < len(runs) else None
+
+
+def hooks_disabled(config):
+    """True when settings.json is a JSON object whose "disableAllHooks" is true (Claude Code then runs no
+    hook at all); False for any other value, a missing or unreadable file."""
+    try:
+        data = json.loads((config / SETTINGS).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("disableAllHooks") is True
 
 
 def _covers(matcher):
@@ -694,13 +709,17 @@ def main(argv=None):
             unreadable = settings == "unknown"
             unregistered = settings in ("not-registered", "async-duplicate")
             drift = bool(changes) or unregistered or unreadable
+            disabled = hooks_disabled(config)  # not drift: the key is the user's choice, setup ignores it
             registrations = [f"{event} {name}: {kind}" + (f" (expected {expected})" if expected else "")
                              for event, name, kind, _, expected in problems]
             payload = {"command": "check", "drift": drift, "settings": settings, "registrations": registrations,
-                       "shape": shape,
+                       "hooks_disabled": disabled, "shape": shape,
                        "extra": extra, "targets": [{"path": t.rel, "status": t.status} for t in targets]}
             lines = [f"{t.status:<9} {t.rel}" for t in targets] + [f"{'extra':<9} {rel}" for rel in extra]
             lines += [f"settings  {settings}"] + [f"{'register':<9} {text}" for text in registrations]
+            if disabled:
+                lines.append(f"{SETTINGS} sets disableAllHooks to true: every hook is disabled by that setting "
+                             "(not counted as drift)")
             lines.append(f"drift: {'yes' if drift else 'no'}")
             if unreadable:
                 lines.append(f"{SETTINGS} could not be read (unreadable or not valid JSON); fix or restore it")

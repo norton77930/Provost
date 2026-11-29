@@ -1036,6 +1036,59 @@ class SettingsTests(InstallCase):
         self.assertIn("PostToolUse native-facts", hint)
         self.assertNotIn("acceptance-gate", hint)
 
+    def test_wrong_mode_duplicate_of_other_hooks_is_named_and_left_to_the_user(self):
+        data = self.set_up()
+        for event, matcher, name, extra in install.REGISTRATIONS:
+            if name in install.SYNC_HOOKS:  # the acceptance gate has its own async-duplicate handling
+                continue
+            with self.subTest(event=event, hook=name):
+                changed = json.loads(json.dumps(data))
+                other = {"type": "command", "command": f'bash "/x/{RUNTIME}/hooks/{name}"'}
+                if not extra.get("async"):
+                    other["async"] = True
+                changed["hooks"][event].append({**({} if matcher is None else {"matcher": matcher}),
+                                                "hooks": [other]})
+                mode = "async" if extra.get("async") else "sync"
+                out = self.assert_names(changed, f"{event} {name}: duplicate (expected {mode})")
+                self.assertIn("by hand", out)
+                self.assertNotIn("python install.py setup", out)
+                # setup never changes a hook that is already registered
+                write(self.config / "settings.json", json.dumps(changed))
+                before = (self.config / "settings.json").read_bytes()
+                self.assertEqual(self.run_cli("setup")[0], 0)
+                self.assertEqual((self.config / "settings.json").read_bytes(), before)
+
+    def test_disable_all_hooks_is_reported_without_changing_the_verdict(self):
+        data = self.set_up()
+        code, report, out = self.check_with(data)
+        self.assertEqual((code, report["settings"], report["drift"], report.get("hooks_disabled")),
+                         (0, "ok", False, False))
+        self.assertNotIn("disableAllHooks", out)
+        for value in (False, "true", 1, None):  # only a JSON true switches the hooks off
+            with self.subTest(value=value):
+                code, report, out = self.check_with({**data, "disableAllHooks": value})
+                self.assertEqual((code, report.get("hooks_disabled")), (0, False))
+                self.assertNotIn("disableAllHooks", out)
+        disabled = {**json.loads(json.dumps(data)), "disableAllHooks": True}
+        code, report, out = self.check_with(disabled)
+        self.assertEqual((code, report["settings"], report["drift"], report.get("hooks_disabled")),
+                         (0, "ok", False, True))
+        (line,) = [line for line in out.splitlines() if "disableAllHooks" in line]
+        self.assertIn("every hook is disabled", line)
+        self.assertIn("drift: no", out)
+        # drift and exit code stay what they are without the key
+        group, _ = self.entry(disabled, "PreCompact", "manual|auto", "native-event")
+        disabled["hooks"]["PreCompact"].remove(group)
+        code, report, out = self.check_with(disabled)
+        without = {k: v for k, v in disabled.items() if k != "disableAllHooks"}
+        self.assertEqual((code, report["settings"], report["drift"]), (1, "not-registered", True))
+        self.assertEqual(self.check_with(without)[:2], (code, {**report, "hooks_disabled": False}))
+        # setup ignores the key
+        write(self.config / "settings.json", json.dumps(data | {"disableAllHooks": True}))
+        before = (self.config / "settings.json").read_bytes()
+        self.assertEqual(self.run_cli("setup")[0], 0)
+        self.assertEqual((self.config / "settings.json").read_bytes(), before)
+
     def test_exec_form_of_every_hook_is_ok(self):
         data = self.set_up()
         bash = "C:/Program Files/Git/bin/bash.exe"
