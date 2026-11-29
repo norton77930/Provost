@@ -499,6 +499,7 @@ and the plugin distribution are archived at tag `archive/tier2-foreman`.
   using the config and store of an install in `~/.claude`. `PROVOST_CONFIG`,
   `PROVOST_HANDOFF_HOME` and `PROVOST_HOME` still win; a checkout and an install in
   `~/.claude` behave as before (#125).
+- `hooks/native-event`, `hooks/native-facts` and `hooks/_python.sh` (#120): a relative script path started from `/` no longer builds a `//` path, and a derived provost directory at the root of a kept `//` prefix is not taken as an installed layout; the tests now run the relative, above-root, UNC and `//` cases against both hooks and keep non-ASCII temp paths on the fast path.
 
 ### Removed
 

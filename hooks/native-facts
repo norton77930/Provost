@@ -48,7 +48,7 @@ if [[ -z "$config_file" ]]; then
     fi
     config_file="${_home}/.claude/provost/config.json"
     _abs="${BASH_SOURCE[0]//\\//}"
-    [[ "$_abs" == /* || "$_abs" == [A-Za-z]:/* ]] || _abs="${PWD}/${_abs}"
+    [[ "$_abs" == /* || "$_abs" == [A-Za-z]:/* ]] || _abs="${PWD%/}/${_abs}"
     # Collapse . and .. segments lexically (links stay unresolved, no process); a .. above the
     # root stays at the root, as os.path.abspath does. Under Git Bash a leading // (a UNC
     # //server/share) is kept, and server and share are never popped; elsewhere // is /.
@@ -72,11 +72,11 @@ if [[ -z "$config_file" ]]; then
     done
     _abs="${_pre}${_out}"
     _hooks="${_abs%/*}" _name="${_hooks%/*}" _runtime="${_name%/*}" _prov="${_runtime%/*}"
-    # The provost directory needs a name of its own: not empty, not a bare drive, not a UNC share
-    # root. (The Git Bash spelling /c of a drive root is not rejected: on Linux /c is an ordinary
-    # directory.)
+    # The provost directory needs a name of its own: not empty, not a bare drive, and under a kept
+    # // prefix (_keep) inside the share, not at its root or above it. (The Git Bash spelling /c of a
+    # drive root is not rejected: on Linux /c is an ordinary directory.)
     if [[ "${_hooks##*/}" == hooks && "${_runtime##*/}" == runtime && "$_runtime" == */* \
-            && -n "$_prov" && ! "$_prov" =~ ^[A-Za-z]:$ && ( "$_prov" != //* || "${_prov#//}" == */*/* ) ]]; then
+            && -n "$_prov" && ! "$_prov" =~ ^[A-Za-z]:$ && ( _keep -eq 0 || "$_prov" == //*/*/* ) ]]; then
         config_file="${_prov}/config.json"
     fi
 fi

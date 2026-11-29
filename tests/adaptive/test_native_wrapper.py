@@ -81,8 +81,10 @@ class NativeWrapperTests(FixtureCase):
         bin_dir = self.root / "bin"
         self.fake_interpreter(bin_dir, "python3", log)
         hook = REPO / "hooks" / "acceptance-gate"
+        # ensure_ascii=False: a non-ASCII temporary path escaped as unicode would send the event to Python
         stop = json.dumps({"session_id": "s1", "transcript_path": str(self.root / "t.jsonl"),
-                           "cwd": str(self.root), "hook_event_name": "Stop", "last_assistant_message": "done"})
+                           "cwd": str(self.root), "hook_event_name": "Stop", "last_assistant_message": "done"},
+                          ensure_ascii=False)
         result = self.run_bash(hook, path_dirs=[bin_dir], stdin=stop)
         self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
         self.assertFalse(log.exists(), "no acceptance directory: no interpreter may start")
@@ -145,7 +147,7 @@ class NativeWrapperTests(FixtureCase):
         (directory / "task.json").write_text(json.dumps({"task": "t", "gates": [
             {"id": "unit-tests", "kind": "machine", "check": "pytest", "status": "pending"}]}), encoding="utf-8")
         stop = json.dumps({"session_id": "s1", "transcript_path": str(transcript), "cwd": str(self.root),
-                           "hook_event_name": "Stop"})
+                           "hook_event_name": "Stop"}, ensure_ascii=False)
         result = self.run_bash(REPO / "hooks" / "acceptance-gate", stdin=stop)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
@@ -153,7 +155,7 @@ class NativeWrapperTests(FixtureCase):
         self.assertIn("unit-tests", output["reason"])
         dispatch = json.dumps({"session_id": "s1", "transcript_path": str(transcript), "cwd": str(self.root),
                                "hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
-                                   "subagent_type": "implementer", "prompt": "Build it."}})
+                                   "subagent_type": "implementer", "prompt": "Build it."}}, ensure_ascii=False)
         result = self.run_bash(REPO / "hooks" / "acceptance-gate", stdin=dispatch)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
