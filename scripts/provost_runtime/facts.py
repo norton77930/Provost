@@ -253,7 +253,7 @@ def _inspect(git, repo):
     """Current git facts of one repo from two git calls (status, log); each failed step leaves a
     code and the other still runs. A failed step keeps the value the previous fold stored, else the
     empty one: status gives branch and dirty/dirty_total together, so they fail together (also on
-    output without its "## " header); log gives commits. Returns (entry, newest commit epoch or
+    output without its "## " header or its final NUL); log gives commits. Returns (entry, newest commit epoch or
     None, the dirty list read in this fold or [] when git status failed: a kept list never dates
     a change)."""
     root = repo["root"]
@@ -262,7 +262,10 @@ def _inspect(git, repo):
              "dirty_total": repo.get("dirty_total", 0), "commits": list(repo.get("commits", [])), "error": None}
     newest, fresh = None, []
     try:
-        tokens = iter(git(root, "status", "--porcelain=v1", "-z", "--branch").split("\0"))
+        raw = git(root, "status", "--porcelain=v1", "-z", "--branch")
+        if not raw.endswith("\0"):  # every field ends in NUL: output cut short is not a shorter list
+            raise _GitError("GIT_FAILED")
+        tokens = iter(raw.split("\0"))
         header = next(tokens)  # only the first field is the header; a path may start with "## " too
         if not header.startswith("## "):
             raise _GitError("GIT_FAILED")
@@ -272,8 +275,8 @@ def _inspect(git, repo):
             if len(token) < 4:
                 continue
             dirty.append({"status": token[:2], "path": token[3:]})
-            if token[0] in "RC":
-                next(tokens, None)  # -z puts a rename's source path in its own field
+            if token[0] in "RC" or token[1] in "RC":
+                next(tokens, None)  # -z puts a rename's source path in its own field, in either column
         fresh = dirty[:MAX_DIRTY]
         entry["branch"], entry["dirty"], entry["dirty_total"] = branch, fresh, len(dirty)
     except _GitError as exc:

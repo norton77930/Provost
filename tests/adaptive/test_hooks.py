@@ -122,8 +122,10 @@ class HookTests(FixtureCase):
         self.assertNoStore()
 
     def test_context_size_is_bounded_and_payload_is_not_silently_lost(self):
+        from provost_runtime import hooks
         record(self.root, "s1", self.payload("details " * 2000), None, "r")
-        output = handle_event(self.event("SessionStart", "compact"), self.config_path)
+        with mock.patch.object(hooks, "PLUGIN", Path("C:/p")):
+            output = handle_event(self.event("SessionStart", "compact"), self.config_path)
         self.assertLessEqual(len(self.context(output)), 8000)
         self.assertIn("Read", self.context(output))
         self.assertIn(".json", self.context(output))
@@ -289,6 +291,7 @@ class SessionStartBudgetTests(FixtureCase):
         self.assertIn("new1234 feat: parser", text)
 
     def test_activity_lists_are_capped_and_stay_within_budget(self):
+        from provost_runtime import hooks
         payload = self.payload_v1("n" * 3000)
         payload["decisions"] = ["d" * 900] * 30
         self.record_v1(self.root, "s1", payload, None, "r")
@@ -296,7 +299,8 @@ class SessionStartBudgetTests(FixtureCase):
         self.activity(recorded, agents=[("implementer", "slice %03d %s" % (i, "x" * 110), 10 + i) for i in range(300)],
                       commits=[("h%05d" % i, "subject %d %s" % (i, "s" * 70), 10 + i) for i in range(20)],
                       last_change=400)
-        text = self.start()
+        with mock.patch.object(hooks, "PLUGIN", Path("C:/p")):
+            text = self.start()
         self.assertIn("300 dispatches / 20 commits after it.", text)
         self.assertNotIn("slice 294", text)
         self.assertLessEqual(len(text), 8000)
@@ -395,6 +399,7 @@ class SessionStartBudgetTests(FixtureCase):
                     self.assertIn("Session: s1", text)
 
     def test_every_oversized_combination_stays_within_budget(self):
+        from provost_runtime import hooks
         expected = None
         for files, repos, agents, chars, decisions in ((0, 0, 0, 10, 0), (400, 5, 300, 400, 30),
                                                        (400, 0, 0, 900, 0), (0, 5, 300, 900, 30)):
@@ -403,8 +408,9 @@ class SessionStartBudgetTests(FixtureCase):
                 payload["decisions"] = ["d" * 900] * decisions
                 expected = self.record_v1(self.root, "s1", payload, expected, "r-%d-%d" % (files, chars))["revision"]
                 self.seed_facts(files, repos, agents, chars)
-                self.start("compact")
-                self.start("resume")
+                with mock.patch.object(hooks, "PLUGIN", Path("C:/p")):
+                    self.start("compact")
+                    self.start("resume")
 
     def test_session_start_creates_the_facts_cache_dir_and_marker(self):
         facts_dir = self.config_path.parent / "cache" / "facts"

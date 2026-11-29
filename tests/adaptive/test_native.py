@@ -116,7 +116,7 @@ class NativeTests(FixtureCase):
         self.assertIn("Start a session's first save with status",flat)
         self.assertIn("record reads JSON from --input <payload-file>",flat)
         self.assertIn("--request-id <unique-milestone-id> --input <payload-file>.",flat)
-        self.assertIn("Record returns the new revision: pass it as --expected for the next record of the same work_id.",flat)
+        self.assertIn("Record returns the new revision: pass the full value of its JSON `revision` field (not the 12-character echo prefix) as --expected for the next record of the same work_id.",flat)
         self.assertIn("Run status again only when you do not have that revision",flat)
         self.assertNotIn("Start a save with status",flat)
         self.assertNotIn("PROVOST_JSON",flat)
@@ -129,7 +129,7 @@ class NativeTests(FixtureCase):
         self.assertFalse(line.rstrip().endswith("\\"))
         self.assertNotIn(" < ",line)
         self.assertNotIn("PROVOST_JSON",guide)
-        self.assertIn("`revision`",guide)
+        self.assertIn("The result contains the new `revision`",guide)
         flat=" ".join(guide.split())
         self.assertIn("single plain command",flat)
         for word in ("heredoc","pipe","command substitution","env-var prefix","line continuation"):
