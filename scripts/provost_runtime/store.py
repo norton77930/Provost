@@ -201,6 +201,46 @@ LEGACY_GUIDANCE = ("record payloads no longer carry decisions or evidence: put o
                    "remain in those cards until migrate imports them; re-log any that still matter as new entries")
 
 
+STATE_LIST = "one of " + ", ".join(EVIDENCE_STATES)
+SOURCE_SHAPE = '{kind: "file"|"url", ref: non-empty string, item?: string}'
+ASSIGNMENT_SHAPE = "{task, agent_id, observed_state: strings, write_scope: list of strings}"
+CARD_EVIDENCE_SHAPE = "{claim: string, ref: string, state: %s}" % STATE_LIST
+DECISION_SHAPE = "{text: non-empty string, refs?: list of strings, supersedes?: non-empty string}"
+EVIDENCE_SHAPE = "{claim: non-empty string, state: %s, ref: string, updates?: non-empty string}" % STATE_LIST
+
+
+def _check_entries(entries, name, valid, shape, code):
+    """Raise StoreError(code) naming the first entry that is not valid and the shape it should have.
+
+    The detail never carries the offending value, since payloads may hold secrets."""
+    if not isinstance(entries, list):
+        raise StoreError(code, "%s must be a list" % name)
+    for index, entry in enumerate(entries):
+        if not valid(entry):
+            raise StoreError(code, "%s[%d]: expected %s" % (name, index, shape))
+
+
+def _valid_source(source):
+    return (isinstance(source, dict) and set(source) <= {"kind", "ref", "item"}
+            and source.get("kind") in ("file", "url")
+            and isinstance(source.get("ref"), str) and source["ref"] != ""
+            and ("item" not in source or isinstance(source["item"], str)))
+
+
+def _valid_assignment(assignment):
+    return (isinstance(assignment, dict)
+            and set(assignment) == {"task", "agent_id", "observed_state", "write_scope"}
+            and all(isinstance(assignment[k], str) for k in ("task", "agent_id", "observed_state"))
+            and isinstance(assignment["write_scope"], list)
+            and all(isinstance(p, str) for p in assignment["write_scope"]))
+
+
+def _valid_card_evidence(item):
+    """Evidence held in a schema 1 card."""
+    return (isinstance(item, dict) and set(item) == {"claim", "ref", "state"}
+            and all(isinstance(v, str) for v in item.values()) and item["state"] in EVIDENCE_STATES)
+
+
 def validate_payload(payload, version=RECORD_SCHEMA):
     """A stored state card payload of record schema `version` (1 or 2)."""
     if version not in (1, 2):
@@ -222,24 +262,10 @@ def validate_payload(payload, version=RECORD_SCHEMA):
     for key in ("blockers", "suggested_skills") + (("decisions",) if version == 1 else ()):
         if any(not isinstance(item, str) for item in payload[key]):
             raise StoreError("INVALID_PAYLOAD", "%s must be a list of strings" % key)
-    for source in payload["sources"]:
-        if (not isinstance(source, dict) or set(source) - {"kind", "ref", "item"}
-                or source.get("kind") not in ("file", "url")
-                or not isinstance(source.get("ref"), str) or not source["ref"]
-                or ("item" in source and not isinstance(source["item"], str))):
-            raise StoreError("INVALID_SOURCE")
-    for assignment in payload["assignments"]:
-        if (not isinstance(assignment, dict)
-                or set(assignment) != {"task", "agent_id", "observed_state", "write_scope"}
-                or any(not isinstance(assignment[k], str) for k in ("task", "agent_id", "observed_state"))
-                or not isinstance(assignment["write_scope"], list)
-                or any(not isinstance(p, str) for p in assignment["write_scope"])):
-            raise StoreError("INVALID_ASSIGNMENT")
-    for item in payload.get("evidence", ()):
-        if (not isinstance(item, dict) or set(item) != {"claim", "ref", "state"}
-                or any(not isinstance(v, str) for v in item.values())
-                or item["state"] not in EVIDENCE_STATES):
-            raise StoreError("INVALID_EVIDENCE")
+    _check_entries(payload["sources"], "sources", _valid_source, SOURCE_SHAPE, "INVALID_SOURCE")
+    _check_entries(payload["assignments"], "assignments", _valid_assignment, ASSIGNMENT_SHAPE, "INVALID_ASSIGNMENT")
+    _check_entries(payload.get("evidence", []), "evidence", _valid_card_evidence, CARD_EVIDENCE_SHAPE,
+                   "INVALID_EVIDENCE")
     _check_size(payload)
 
 
@@ -284,10 +310,8 @@ def split_request(payload):
     card = {k: v for k, v in payload.items() if k not in LOG_FIELDS}
     validate_payload(card)
     decisions, evidence = payload.get("new_decisions", []), payload.get("new_evidence", [])
-    if not isinstance(decisions, list) or not all(_valid_decision(item) for item in decisions):
-        raise StoreError("INVALID_DECISION")
-    if not isinstance(evidence, list) or not all(_valid_evidence(item) for item in evidence):
-        raise StoreError("INVALID_EVIDENCE")
+    _check_entries(decisions, "new_decisions", _valid_decision, DECISION_SHAPE, "INVALID_DECISION")
+    _check_entries(evidence, "new_evidence", _valid_evidence, EVIDENCE_SHAPE, "INVALID_EVIDENCE")
     _check_size(payload)
     return card, ([("decision", item) for item in decisions] + [("evidence", item) for item in evidence])
 

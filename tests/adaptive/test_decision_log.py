@@ -188,6 +188,47 @@ class DecisionLogTests(FixtureCase):
         self.assertIsNone(self.status()["checkpoint"])
         self.assertEqual(self.status()["log"]["total"], 0)
 
+    def test_invalid_entries_say_which_entry_and_what_shape_was_expected(self):
+        def rejected(data, code):
+            code_, out = self.runtime("record", "--expected", "null", "--request-id", "r1", data=data)
+            self.assertEqual((code_, out["error"]), (1, code))
+            return out["detail"]
+
+        states = "one of pass-observed, fail, unverified, stale"
+        source = 'expected {kind: "file"|"url", ref: non-empty string, item?: string}'
+        assignment = ("expected {task, agent_id, observed_state: strings, write_scope: list of strings}")
+        decision = "expected {text: non-empty string, refs?: list of strings, supersedes?: non-empty string}"
+        evidence = ("expected {claim: non-empty string, state: %s, ref: string, updates?: non-empty string}" % states)
+        good_source = {"kind": "file", "ref": "a.py"}
+        good_evidence = {"claim": "c", "state": "fail", "ref": "r"}
+        secret = "s3cr3t-token"
+        self.assertEqual(rejected(dict(self.request(), sources=["foo.py"]), "INVALID_SOURCE"),
+                         "sources[0]: " + source)
+        self.assertEqual(rejected(dict(self.request(), sources=[good_source, {"kind": "dir", "ref": secret}]),
+                                  "INVALID_SOURCE"), "sources[1]: " + source)
+        self.assertEqual(rejected(dict(self.request(), assignments=[{"task": secret}]), "INVALID_ASSIGNMENT"),
+                         "assignments[0]: " + assignment)
+        self.assertEqual(rejected(self.request(decisions=[{"text": "ok"}, {"text": 5, "refs": secret}]),
+                                  "INVALID_DECISION"), "new_decisions[1]: " + decision)
+        self.assertEqual(rejected(dict(self.request(), new_decisions=secret), "INVALID_DECISION"),
+                         "new_decisions must be a list")
+        self.assertEqual(rejected(self.request(evidence=[dict(good_evidence, state="pass")]), "INVALID_EVIDENCE"),
+                         "new_evidence[0]: " + evidence)
+        self.assertEqual(rejected(self.request(evidence=[good_evidence, {"claim": secret}]), "INVALID_EVIDENCE"),
+                         "new_evidence[1]: " + evidence)
+        self.assertEqual(rejected(dict(self.request(), new_evidence=secret), "INVALID_EVIDENCE"),
+                         "new_evidence must be a list")
+        self.assertIsNone(self.status()["checkpoint"])
+
+    def test_stored_v1_card_validation_names_the_entry(self):
+        for key, bad, code in (("sources", ["x"], "INVALID_SOURCE"), ("assignments", [1], "INVALID_ASSIGNMENT"),
+                               ("evidence", [{"claim": "c", "ref": "r", "state": "pass"}], "INVALID_EVIDENCE")):
+            with self.subTest(key=key):
+                with self.assertRaises(store.StoreError) as caught:
+                    store.validate_payload(dict(self.payload_v1(), **{key: bad}), 1)
+                self.assertEqual(str(caught.exception), code)
+                self.assertTrue(caught.exception.detail.startswith(key + "[0]: expected {"))
+
     def test_replaying_a_request_never_appends_twice(self):
         data = self.request(decisions=[{"text": "Ship the tracer bullet first"}],
                             evidence=[{"claim": "suite green", "state": "unverified", "ref": "ci"}])
