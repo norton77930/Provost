@@ -741,7 +741,8 @@ def handle_event(event, config_path, acceptance=False):
                          + "\nOn conflict rerun status (with --work for that work_id) and reconcile; do not force overwrite. A worktree and its main checkout share one handoff store.")
                 contract = ("Record contract (details in the operations guide):"
                            + "\nWrite only what is new since the last record: new_decisions [{text, refs?, supersedes?}] and"
-                           + " new_evidence [{claim, state, ref, updates?}]; the old decisions/evidence fields are refused."
+                           + " new_evidence [{claim, state, ref, updates?}] with state pass-observed|fail|unverified|stale; sources"
+                           + " [{kind: file|url, ref, item?}]; the old decisions/evidence fields are refused."
                            + " Each decision is one self-contained sentence: the decision, because the reason, with specifics"
                            + " (files, values, PR numbers, commit hashes of 7+ characters, dispatched roles); no pronouns."
                            + "\nCorrect a decision with a new one whose supersedes names it (D3); record a changed claim state"

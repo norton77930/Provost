@@ -77,7 +77,7 @@ class RecoveryInjection(FixtureCase):
         self.assertIn("CLAIM-C again", text)
         self.assertIn("stale", text)
         self.assertIn("CLAIM-D", text)
-        for closed in ("CLAIM-A", "CLAIM-B", "CLAIM-C:", "CLAIM-C (", "fail"):
+        for closed in ("CLAIM-A", "CLAIM-B", "CLAIM-C:", "CLAIM-C (", "[fail]"):
             self.assertNotIn(closed, text)
         self.assertIn("Passed claims: 2", text)
 

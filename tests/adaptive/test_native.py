@@ -105,6 +105,11 @@ class NativeTests(FixtureCase):
         self.assertRegex(flat,r"because")
         self.assertLess(len(text),4000)
 
+    def test_record_contract_states_the_sources_shape_and_the_evidence_states(self):
+        flat=" ".join(self.context(handle_event(self.event(),self.config_path)).split())
+        self.assertIn("sources [{kind: file|url, ref, item?}]",flat)
+        self.assertIn("pass-observed|fail|unverified|stale",flat)
+
     def test_guidance_points_record_at_input_file_and_reuse_of_the_returned_revision(self):
         text=self.context(handle_event(self.event(),self.config_path))
         flat=" ".join(text.split())
