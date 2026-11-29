@@ -35,6 +35,14 @@ channel described in [`SECURITY.md`](SECURITY.md).
 python -m unittest discover -s tests/adaptive -p "test_*.py"
 ```
 
+The full suite takes about an hour on Windows, and PR CI runs it on every
+push. Locally you can run only the test modules your change names:
+`node tools/test-map.js --base origin/main` lists them with a ready
+`python -m unittest ...` line to run from `tests/adaptive`. A module is picked
+when it imports, runs or spells the path of a changed file; imports between
+runtime modules are not followed, and a file no test names is listed as
+unmapped, so leave that one to the full suite on CI.
+
 On Windows, also run the link check:
 
 ```powershell
