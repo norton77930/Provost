@@ -38,8 +38,8 @@ set -uo pipefail
 # Config file: $PROVOST_CONFIG, else <provost dir>/config.json when this script is installed as
 # <provost dir>/runtime/<name>/hooks/native-facts (read from its own path, . and .. collapsed
 # lexically, no process, links not resolved), else ~/.claude/provost/config.json. Same rule as
-# hooks/native-event, except that ~ is read as Python's Path.home() reads it (#159): USERPROFILE,
-# not HOME, under Git Bash or Cygwin (Windows Python), so the hook sees the folder Python writes.
+# hooks/native-event: ~ is read as Python's Path.home() reads it (#159, #165): USERPROFILE, not
+# HOME, under Git Bash or Cygwin (Windows Python), so the hook sees the folder Python writes.
 config_file="${PROVOST_CONFIG:-}"
 if [[ -z "$config_file" ]]; then
     _home="${HOME:-}"

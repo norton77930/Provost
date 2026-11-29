@@ -189,7 +189,7 @@ def _scan(transcript, calls):
                 continue
             try:
                 line = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):  # RecursionError: a line nested too deeply
                 continue
             if not isinstance(line, dict) or line.get("isSidechain"):
                 continue

@@ -571,7 +571,7 @@ def _scan_lines(lines):
         try:
             line = json.loads(raw)
             content = line["message"]["content"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):  # RecursionError: a line nested too deeply
             continue
         if line.get("isSidechain") or not isinstance(content, list):
             continue

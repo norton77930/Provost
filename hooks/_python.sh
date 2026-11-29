@@ -8,6 +8,7 @@
 #   1. $PROVOST_PYTHON when executable (no probe, no cache)
 #   2. the cached interpreter path in <provost dir>/cache/python, where <provost dir> is
 #      $PROVOST_HOME, else the directory this runtime is installed in, else ~/.claude/provost
+#      (~ as Python's Path.home() reads it: USERPROFILE under Git Bash or Cygwin, else HOME)
 #   3. python3, python, then py -3, each version-probed; the first python3/python
 #      that qualifies is written to the cache (best effort).
 # An interpreter inside the current working directory tree (a project venv on
@@ -144,7 +145,16 @@ _provost_physically_outside() {
 
 provost_find_python() {
     PROVOST_PY=()
-    local cache_file="${PROVOST_HOME:-${_provost_installed:-${HOME:-}/.claude/provost}}/cache/python"
+    local provost_dir="${PROVOST_HOME:-${_provost_installed:-}}"
+    if [[ -z "$provost_dir" ]]; then
+        # ~ as Python's Path.home() reads it (#159): USERPROFILE, not HOME, under Git Bash or Cygwin.
+        provost_dir="${HOME:-}"
+        if [[ ( "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ) && -n "${USERPROFILE:-}" ]]; then
+            provost_dir="${USERPROFILE//\\//}"
+        fi
+        provost_dir="${provost_dir}/.claude/provost"
+    fi
+    local cache_file="${provost_dir}/cache/python"
     local cached="" candidate resolved
     if [[ -n "${PROVOST_PYTHON:-}" && -f "$PROVOST_PYTHON" && -x "$PROVOST_PYTHON" ]]; then
         PROVOST_PY=("$PROVOST_PYTHON")

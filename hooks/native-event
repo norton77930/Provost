@@ -6,10 +6,15 @@ _src="${BASH_SOURCE[0]//\\//}"
 # Config file: $PROVOST_CONFIG, else <provost dir>/config.json when this script is installed as
 # <provost dir>/runtime/<name>/hooks/native-event (read from its own path, . and .. collapsed
 # lexically: parameter expansion only, no process, links not resolved), else
-# ~/.claude/provost/config.json.
+# ~/.claude/provost/config.json, where ~ is read as Python's Path.home() reads it (#159): USERPROFILE,
+# not HOME, under Git Bash or Cygwin (Windows Python), so the hook sees the folder Python writes.
 config_file="${PROVOST_CONFIG:-}"
 if [[ -z "$config_file" ]]; then
-    config_file="${HOME}/.claude/provost/config.json"
+    _home="${HOME:-}"
+    if [[ ( "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ) && -n "${USERPROFILE:-}" ]]; then
+        _home="${USERPROFILE//\\//}"
+    fi
+    config_file="${_home}/.claude/provost/config.json"
     _abs="$_src"
     [[ "$_abs" == /* || "$_abs" == [A-Za-z]:/* ]] || _abs="${PWD}/${_abs}"
     # Collapse . and .. segments lexically (links stay unresolved, no process); a .. above the

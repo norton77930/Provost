@@ -29,7 +29,7 @@ class NativeWrapperTests(FixtureCase):
         self.assertIn("unavailable",result["systemMessage"])
         self.assertNotIn("hookSpecificOutput",result)
 
-    def native_event(self, *, fail_module=False):
+    def native_event(self, *, fail_module=False, env=None):
         """Run a copy of native-event whose sibling `runtime` only records that it was launched."""
         log = self.root / "python.log"
         bash_log = self.root / "runtime.log"
@@ -40,7 +40,8 @@ class NativeWrapperTests(FixtureCase):
             shutil.copytree(REPO / "hooks", hooks)
             (hooks / "runtime").write_text(f'#!/usr/bin/env bash\necho "$@" >> "{bash_log.as_posix()}"\nexit 1\n',
                                            encoding="utf-8", newline="\n")
-        result = self.run_bash(hooks / "native-event", path_dirs=[bin_dir], stdin='{"hook_event_name":"SessionStart"}')
+        result = self.run_bash(hooks / "native-event", path_dirs=[bin_dir], stdin='{"hook_event_name":"SessionStart"}',
+                               env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result, log, bash_log
 
@@ -55,6 +56,19 @@ class NativeWrapperTests(FixtureCase):
         self.assertIn("unavailable", json.loads(result.stdout)["systemMessage"])
         self.assertIn("-m provost_runtime.cli native-hook", log.read_text(encoding="utf-8"))
         self.assertFalse(bash_log.exists())
+
+    def test_native_event_reads_the_config_folder_python_reads_when_home_and_userprofile_differ(self):
+        # Checkout mode: Python's Path.home() reads USERPROFILE on Windows and HOME elsewhere (#159, #165): the
+        # hook must find the config in the same folder.
+        from unittest import mock
+        from provost_runtime.config import config_path
+        env = {"PROVOST_CONFIG": "", "HOME": str(self.root / "bash-home"), "USERPROFILE": str(self.root / "win-home")}
+        with mock.patch.dict(os.environ, env):
+            config = config_path()
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps(self.cfg), encoding="utf-8")
+        result, log, _ = self.native_event(env=env)
+        self.assertTrue(log.exists(), "native-event did not find the config where Python reads it: " + result.stdout)
 
     def test_native_event_reuses_cached_interpreter(self):
         self.native_event()
