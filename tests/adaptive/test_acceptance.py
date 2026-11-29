@@ -754,10 +754,13 @@ class AcceptanceReviewTests(AcceptanceCase):
                 self.assertIn(str(path), result["reason"])
                 self.assertIn("malformed", result["reason"].lower())
 
-    def test_digest_errors_never_raise_and_do_not_hold_the_turn(self):
+    def test_digest_errors_never_raise_and_make_the_gate_stale_and_named(self):  # #149 (was: fail open)
         self.acceptance("feature.json", [self.reviewed()])
         with mock.patch("provost_runtime.acceptance.digest", side_effect=RuntimeError("boom")):
-            self.assertEqual(self.stop(), {})
+            result = self.stop()
+        self.assertEqual(result.get("decision"), "block", result)
+        self.assertIn("code-review (stale: reviewed files changed since the review", result["reason"])
+        self.assertIn(str(self.source), result["reason"])
 
 
 class TreeDigestCase(AcceptanceCase):
