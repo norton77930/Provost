@@ -18,10 +18,15 @@
 // Commits with the same `git patch-id --stable` (a commit and its rebased or cherry-picked copies) count as one:
 // a later fix that blamed any copy marks the whole group fixed (fixed=), and the group is listed once, as the
 // copy reachable from HEAD when there is one (the other copies are counted in dup=). A commit with no
-// equivalent is judged alone. The stderr summary line ends with `...; fixed=N; dup=N`.
+// equivalent is judged alone. --since applies to each copy first, and the group is represented among the copies
+// inside the window (HEAD-reachable, else the oldest), so a group with any copy in the window is listed once; the
+// fixed check still looks at every copy. The stderr summary line ends with `...; fixed=N; dup=N`.
+// The patch-id batch streams `git log -p` into `git patch-id` and reads its output incrementally, so no buffer
+// cap applies however large the history.
 // save writes ~/.claude/provost/evals/reviewer/cases/<id>/case.json and refuses to overwrite.
 const fs = require("fs"), path = require("path"), os = require("os"), readline = require("readline");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
+const { StringDecoder } = require("string_decoder");
 
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -81,20 +86,59 @@ function commits(repo) {
   return rows.reverse().sort((a, b) => a.ct - b.ct); // stable: ties keep oldest-first log order
 }
 
+// Incremental parser for `git patch-id --stable` output ("<patch-id> <sha>" per line): write() takes Buffer or string
+// chunks split anywhere (inside a line or a multi-byte character), end() returns the groups: sha -> the group (array
+// of shas sharing one patch-id) for every commit with an equivalent. A commit with no equivalent gets no entry.
+function patchIdParser() {
+  const dec = new StringDecoder("utf8"), byId = new Map();
+  let tail = "";
+  const line = l => {
+    const m = /^([0-9a-f]{40,64}) ([0-9a-f]{40,64})\r?$/.exec(l);
+    if (!m) return;
+    if (!byId.has(m[1])) byId.set(m[1], []);
+    byId.get(m[1]).push(m[2]);
+  };
+  return {
+    write(chunk) {
+      const parts = (tail + (typeof chunk === "string" ? chunk : dec.write(chunk))).split("\n");
+      tail = parts.pop();
+      parts.forEach(line);
+    },
+    end() {
+      line(tail + dec.end()); tail = "";
+      const groups = new Map();
+      for (const g of byId.values()) if (g.length > 1) for (const sha of g) groups.set(sha, g);
+      return groups;
+    },
+  };
+}
+
 // sha -> group of commits sharing one `git patch-id --stable` (a commit and its rebased or cherry-picked copies),
-// computed in one batch over all non-merge history. A commit with no equivalent gets no entry.
+// computed in one batch over all non-merge history. `git log -p` is piped into `git patch-id` and its output parsed
+// as it arrives, so nothing is buffered up to a cap.
 function patchGroups(repo) {
-  const log = git(repo, "log", "--all", "--no-merges", "-p", "--format=commit %H");
-  const out = execFileSync("git", ["-C", repo, "patch-id", "--stable"], { input: log, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] });
-  const byId = new Map();
-  for (const l of out.split("\n").filter(Boolean)) {
-    const [id, sha] = l.split(" ");
-    if (!byId.has(id)) byId.set(id, []);
-    byId.get(id).push(sha);
-  }
-  const groups = new Map();
-  for (const g of byId.values()) if (g.length > 1) for (const sha of g) groups.set(sha, g);
-  return groups;
+  return new Promise((resolve, reject) => {
+    const log = spawn("git", ["-c", "core.quotepath=off", "-C", repo, "log", "--all", "--no-merges", "-p", "--format=commit %H"], { stdio: ["ignore", "pipe", "pipe"] });
+    const pid = spawn("git", ["-C", repo, "patch-id", "--stable"], { stdio: ["pipe", "pipe", "pipe"] });
+    const parser = patchIdParser(), errs = { log: "", pid: "" }, codes = {};
+    let done = false;
+    const fail = e => { if (done) return; done = true; log.kill(); pid.kill(); reject(e); };
+    const closed = (who, code) => {
+      codes[who] = code;
+      if (done || codes.log === undefined || codes.pid === undefined) return;
+      done = true;
+      if (codes.log !== 0 || codes.pid !== 0) return reject(new Error(`patch-id batch failed (git log ${codes.log}, git patch-id ${codes.pid}): ${(errs.log + errs.pid).trim()}`));
+      resolve(parser.end());
+    };
+    log.on("error", fail); pid.on("error", fail);
+    pid.stdin.on("error", () => {}); // patch-id may stop reading early; its exit code reports the failure
+    log.stdout.pipe(pid.stdin);
+    pid.stdout.on("data", c => parser.write(c));
+    log.stderr.on("data", c => { errs.log += c; });
+    pid.stderr.on("data", c => { errs.pid += c; });
+    log.on("close", code => closed("log", code));
+    pid.on("close", code => closed("pid", code));
+  });
 }
 
 // file -> old-side line ranges [a,b] that commit F deleted or modified (pure additions and new files have none).
@@ -229,7 +273,7 @@ function diffSize(repo, c) {
   return { lines, files };
 }
 
-function commitsMode() {
+async function commitsMode() {
   const repoArg = opt("--repo", ""); if (!repoArg) die("commits: --repo is required");
   const repo = path.resolve(repoArg);
   const sinceArg = opt("--since", ""), since = sinceArg ? new Date(sinceArg + "T00:00:00Z") : null;
@@ -238,10 +282,11 @@ function commitsMode() {
   const fixDays = num("--fix-days", "30"), minLines = num("--min-lines", "250"), maxLines = num("--max-lines", "1250");
   try { git(repo, "rev-parse", "--git-dir"); } catch { die(`commits: not a git repository: ${repo}`); }
   const all = commits(repo), now = Date.now(), rows = [], n = { merge: 0, size: 0, young: 0, fixed: 0, dup: 0 };
-  const groups = patchGroups(repo), bySha = new Map(all.map(c => [c.sha, c]));
+  const groups = await patchGroups(repo), bySha = new Map(all.map(c => [c.sha, c]));
   const onHead = new Set(git(repo, "rev-list", "HEAD").split("\n").filter(Boolean));
-  // one representative per group: a commit reachable from HEAD, else the oldest
-  const rep = g => g.find(s => onHead.has(s)) || g.slice().sort((a, b) => (bySha.get(a)?.ct ?? 0) - (bySha.get(b)?.ct ?? 0))[0];
+  // one representative per group, chosen among the copies inside --since: a commit reachable from HEAD, else the oldest
+  const inWindow = s => !since || (bySha.get(s)?.ct ?? 0) >= since.getTime();
+  const rep = g => { const w = g.filter(inWindow); return w.find(s => onHead.has(s)) || w.sort((a, b) => (bySha.get(a)?.ct ?? 0) - (bySha.get(b)?.ct ?? 0))[0]; };
   for (const c of all) {
     if (since && c.ct < since.getTime()) continue;
     if (c.parents !== 1) { n.merge++; continue; } // merge commits, and the root commit
@@ -291,7 +336,10 @@ function save() {
   console.log(path.join(dir, "case.json"));
 }
 
-if (cmd === "candidates") candidates().catch(e => die(e.message));
-else if (cmd === "commits") commitsMode();
-else if (cmd === "save") save();
-else die("usage: reviewer-cases.js candidates --repo <path> [--since D] [--fix-days N] [--tsv] | commits --repo <path> [--since D] [--fix-days N] [--min-lines N] [--max-lines N] [--tsv] | save --id ... (see header)");
+module.exports = { patchIdParser };
+if (require.main === module) {
+  if (cmd === "candidates") candidates().catch(e => die(e.message));
+  else if (cmd === "commits") commitsMode().catch(e => die(e.message));
+  else if (cmd === "save") save();
+  else die("usage: reviewer-cases.js candidates --repo <path> [--since D] [--fix-days N] [--tsv] | commits --repo <path> [--since D] [--fix-days N] [--min-lines N] [--max-lines N] [--tsv] | save --id ... (see header)");
+}

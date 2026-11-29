@@ -200,3 +200,54 @@ test("commits treats a cherry-picked copy as the same commit: a fix on the copy 
     assert.match(stderr, /fixed=1; dup=2/);
   } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
 });
+
+// #159: one patch-id group, two copies (identical diff). The group's representative is chosen among the copies
+// inside --since: the one reachable from HEAD, else the oldest. So a group with any copy in the window is listed once.
+function sinceRepo() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "provost-casestest-"));
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(repo);
+  const g = (when, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...a],
+    { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: iso(when), GIT_COMMITTER_DATE: iso(when) } }).trim();
+  const put = (file, text, subject, when) => { fs.writeFileSync(path.join(repo, file), text); g(when, "add", "."); g(when, "commit", "-qm", subject); return g(when, "rev-parse", "HEAD"); };
+  const DAY = 86400e3;
+  g(T0, "init", "-q", "-b", "main");
+  put("init.txt", "init\n", "chore: init", T0);
+  const sha = {};
+  sha.main = put("a.txt", lines(300, "a"), "feat: old on main", T0 + 1 * DAY); // reachable from HEAD, before --since
+  g(T0, "checkout", "-q", "-b", "side", "main~1");
+  g(T0 + 60 * DAY, "cherry-pick", sha.main); // same diff, made after --since, on a branch HEAD does not reach
+  sha.side = g(T0, "rev-parse", "HEAD");
+  g(T0, "checkout", "-q", "main");
+  return { root, repo, sha };
+}
+
+test("commits lists a patch-id group once when its HEAD copy is older than --since and a side copy is newer", () => {
+  const fx = sinceRepo();
+  try {
+    const { rows, stderr } = commitsMode(fx, "--since", "2020-02-01");
+    assert.deepStrictEqual(rows.map(r => r.sha), [fx.sha.side.slice(0, 12)], stderr);
+    // with every copy in the window the HEAD-reachable one still represents the group
+    assert.deepStrictEqual(commitsMode(fx, "--since", "2019-01-01").rows.map(r => r.sha), [fx.sha.main.slice(0, 12)]);
+  } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+// #159: `git log -p | git patch-id` output is read as a stream, so the parser must give the same groups however the
+// bytes are chunked: splits inside a line, between lines and inside a multi-byte character (the stray line below).
+test("patch-id output parses the same when delivered in arbitrary chunks", () => {
+  const { patchIdParser } = require(TOOL);
+  const h = c => c.repeat(40);
+  const text = [`${h("a")} ${h("1")}`, "警告: ünïcode 😀 line", `${h("b")} ${h("2")}`, `${h("a")} ${h("3")}`, `${h("c")} ${h("4")}`, `${h("b")} ${h("5")}`, ""].join("\n");
+  const bytes = Buffer.from(text, "utf8");
+  const parse = chunks => { const p = patchIdParser(); chunks.forEach(c => p.write(c)); return [...p.end()].map(([sha, g]) => [sha, g.join(",")]); };
+  const want = parse([bytes]);
+  assert.deepStrictEqual(want.map(([sha]) => sha).sort(), [h("1"), h("2"), h("3"), h("5")].sort());
+  assert.deepStrictEqual(want.find(([sha]) => sha === h("1"))[1], [h("1"), h("3")].join(","));
+  for (let size = 1; size <= 7; size++) {
+    const chunks = []; for (let i = 0; i < bytes.length; i += size) chunks.push(bytes.subarray(i, i + size));
+    assert.deepStrictEqual(parse(chunks), want, `chunks of ${size} bytes`);
+  }
+  // no trailing newline: the last line still counts
+  const noNl = Buffer.from(text.trimEnd(), "utf8");
+  assert.deepStrictEqual(parse([noNl.subarray(0, 50), noNl.subarray(50)]), want);
+});
