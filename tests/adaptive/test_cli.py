@@ -98,6 +98,15 @@ class CliTests(FixtureCase):
         self.assertNotIn("sensitive-marker", result.stdout)
         self.assertNotIn("block", json.loads(result.stdout).get("decision", ""))
 
+    def test_deeply_nested_hook_event_is_handled_like_a_non_json_event(self):
+        nested = "[" * 100000 + "]" * 100000  # json raises RecursionError, not ValueError
+        for command in ("native-hook", "acceptance-hook"):
+            plain = self.run_cli(command, stdin="{not json")
+            deep = self.run_cli(command, stdin=nested)
+            self.assertEqual((deep.returncode, deep.stdout, deep.stderr), (plain.returncode, plain.stdout, plain.stderr),
+                             command)
+            self.assertEqual(deep.returncode, 0, deep.stderr)
+
     def test_record_input_file_replaces_stdin_and_keeps_limits(self):
         bind(self.root, "s1", {})
         args = ("record", "--workspace", str(self.root), "--session", "s1", "--expected", "null")

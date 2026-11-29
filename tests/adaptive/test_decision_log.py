@@ -229,6 +229,47 @@ class DecisionLogTests(FixtureCase):
                 self.assertEqual(str(caught.exception), code)
                 self.assertTrue(caught.exception.detail.startswith(key + "[0]: expected {"))
 
+    def test_a_stored_card_that_fails_shape_validation_says_the_stored_card_is_at_fault(self):  # #165
+        self.record(self.request())
+        code, taken = self.runtime("snapshot", "--request-id", "e1")
+        self.assertEqual(code, 0, taken)
+        stored = {k: v for k, v in store.latest(self.root, "s1").items() if k != "checksum"}
+        stored["payload"] = dict(stored["payload"], sources=["secret-value"])  # sealed: only the shape is wrong
+        store.atomic_write(store.handoff_home(),
+                           store.session_dir(self.root, "s1") / "snapshots" / (stored["snapshot_id"] + ".json"),
+                           store._seal(stored))
+        code, out = self.runtime("snapshot", "--request-id", "e2")  # reads the stored snapshot back
+        self.assertEqual((code, out["error"]), (1, "INVALID_SOURCE"))
+        self.assertEqual(out["detail"], 'stored card: sources[0]: expected {kind: "file"|"url", '
+                                         'ref: non-empty string, item?: string}')
+        self.assertNotIn("secret-value", json.dumps(out))
+        code, out = self.runtime("record", "--expected", "null", "--request-id", "r2",
+                                 data=dict(self.request(), sources=["secret-value"]))
+        self.assertEqual(out["detail"], 'sources[0]: expected {kind: "file"|"url", ref: non-empty string, item?: string}')
+
+    def test_a_broken_other_card_of_a_stored_snapshot_says_the_stored_card_is_at_fault(self):  # #165 pin
+        self.record(self.request("A"))
+        self.record(self.request("B"), request_id="r2")
+        code, taken = self.runtime("snapshot", "--request-id", "e1")
+        self.assertEqual((code, len(taken["other_cards"])), (0, 1), taken)
+        other = {k: v for k, v in taken["other_cards"][0].items() if k != "checksum"}
+        other["payload"] = dict(other["payload"], sources=["secret-value"])  # sealed: only the shape is wrong
+        stored = {k: v for k, v in taken.items() if k != "checksum"}
+        stored["other_cards"] = [store._seal(other)]
+        store.atomic_write(store.handoff_home(),
+                           store.session_dir(self.root, "s1") / "snapshots" / (taken["snapshot_id"] + ".json"),
+                           store._seal(stored))
+        code, out = self.runtime("snapshot", "--request-id", "e2")
+        self.assertEqual((code, out["error"]), (1, "INVALID_SOURCE"))
+        self.assertEqual(out["detail"], 'stored card: sources[0]: expected {kind: "file"|"url", '
+                                        'ref: non-empty string, item?: string}')
+        self.assertNotIn("secret-value", json.dumps(out))
+
+    def test_a_stored_card_failure_without_a_detail_is_re_raised_unchanged(self):  # #165 pin
+        with self.assertRaises(store.StoreError) as caught:
+            store.validate_stored_payload(self.payload(), 3)  # an unknown schema version carries no detail
+        self.assertEqual((str(caught.exception), caught.exception.detail), ("INVALID_PAYLOAD", None))
+
     def test_replaying_a_request_never_appends_twice(self):
         data = self.request(decisions=[{"text": "Ship the tracer bullet first"}],
                             evidence=[{"claim": "suite green", "state": "unverified", "ref": "ci"}])

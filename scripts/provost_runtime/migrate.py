@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from .config import handoff_home
 from .store import (CHAINS, ID, LOG_ENTRY_ID, LOG_KINDS, LOG_SCHEMA, STAGING, StoreError, _archive_path, _base,
                     _log_lock, _log_paths, _parse_log, _read, _valid_decision, _valid_evidence, _when, as_workspace,
-                    digest, encoded, guard, read_log, snapshot_cards, storage_ready, validate_payload)
+                    digest, encoded, guard, read_log, snapshot_cards, storage_ready, validate_stored_payload)
 
 SOURCE_RANK = {"record": 0, "snapshot": 1, "archive": 2}
 BAD_SOURCE = (StoreError, OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError)
@@ -93,7 +93,7 @@ def _archive_source(ws, home, path, rel):
         raise StoreError("CORRUPT_RECORD")
     if raw.get("workspace_id") != ws.repo_key:
         raise StoreError("FOREIGN_REPO")
-    validate_payload(raw.get("payload"), version)
+    validate_stored_payload(raw.get("payload"), version)
     if _archive_path(path.parent, raw["payload"]["work_id"]).name != path.name:
         raise StoreError("RECORD_IDENTITY_MISMATCH")
     return _card_source(raw, "archive", rel, raw["session_id"]) if version == 1 else None
