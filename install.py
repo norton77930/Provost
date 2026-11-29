@@ -212,7 +212,7 @@ def check_layout(source, config, targets):
 
 
 def settings_status(config):
-    """(status, problems). status is one of
+    """(status, problems, shape). status is one of
     ok: every entry of REGISTRATIONS is present;
     not-registered: one is missing or differs (or the file is absent, or has no hooks);
     async-duplicate: all are present, but an async acceptance-gate entry runs beside the sync one;
@@ -221,15 +221,29 @@ def settings_status(config):
     order; kind is missing, matcher or sync (see _problem); by_hand is True when setup would leave it as it
     is; expected is the registered matcher or sync mode ("sync" or "async") for matcher and sync, taken from
     REGISTRATIONS, never from the file, and None for missing.
+    shape: a short description when the file has a shape that setup refuses (the top level is not an object, or
+    "hooks" is not, or the nesting is too deep for setup to write the file back), else None; it is reported only
+    where setup would have to write (not-registered, async-duplicate), and a wrong-shaped file also reports
+    every registration as missing.
     Only hook entries are inspected; nothing from the file is printed."""
     try:
         data = json.loads((config / SETTINGS).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        data = None  # nothing is registered without the file; setup creates it
+        data = {}  # nothing is registered without the file; setup creates it
     except (OSError, ValueError, RecursionError):  # RecursionError: absurdly nested JSON
-        return "unknown", []
+        return "unknown", [], None
+    shape = None
+    if not isinstance(data, dict):  # includes a file that holds JSON null
+        shape = "the top level is not a JSON object"
+    elif isinstance(data, dict) and "hooks" in data and not isinstance(data["hooks"], dict):
+        shape = '"hooks" is not an object'
     hooks = data.get("hooks") if isinstance(data, dict) else None
     hooks = hooks if isinstance(hooks, dict) else {}
+    if shape is None:
+        try:  # setup rewrites the file with this encoder, which json.loads can outrun when nesting is deep
+            json.dumps(data, indent=2, ensure_ascii=False)
+        except RecursionError:
+            shape = "nested too deeply for setup to rewrite"
     problems = []
     for event, matcher, name, extra in REGISTRATIONS:
         kind = _problem(hooks.get(event), matcher, name, extra.get("async") is True)
@@ -237,11 +251,11 @@ def settings_status(config):
             expected = {"missing": None, "matcher": matcher, "sync": "async" if extra.get("async") else "sync"}[kind]
             problems.append((event, name, kind, _registered(hooks.get(event), name), expected))
     if problems:
-        return "not-registered", problems
+        return "not-registered", problems, shape
     if any(list(_async_gates(hooks.get(event), name)) for event, _, name, extra in REGISTRATIONS
            if name in SYNC_HOOKS and not extra.get("async")):
-        return "async-duplicate", []
-    return "ok", []
+        return "async-duplicate", [], shape
+    return "ok", [], None
 
 
 def _problem(groups, matcher, name, is_async):
@@ -366,7 +380,8 @@ def with_hooks(config):
     if raw is not None:
         try:
             data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
-        except ValueError:  # includes UnicodeDecodeError; its message could quote file content
+        except (ValueError, RecursionError):  # ValueError includes UnicodeDecodeError, whose message could
+            # quote file content; RecursionError is absurdly nested JSON
             raise InstallError(f"{SETTINGS} is not valid JSON (or repeats a key); "
                                "fix it first, nothing was changed") from None
     if not isinstance(data, dict):
@@ -394,7 +409,11 @@ def with_hooks(config):
             added.append(event)
     if not added and not dropped:
         return raw, added, dropped
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    try:
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    except RecursionError:  # json.loads reads deeper than this encoder can write back (Python 3.12.1+)
+        raise InstallError(f"{SETTINGS} is not valid JSON (or repeats a key); "
+                           "fix it first, nothing was changed") from None
     if raw is not None and b"\r\n" in raw:
         text = text.replace("\n", "\r\n")
     try:
@@ -669,7 +688,7 @@ def main(argv=None):
         changes = [t for t in targets if t.status != "ok"]
         if args.command == "check":
             extra = extras(config, targets)
-            settings, problems = settings_status(config)
+            settings, problems, shape = settings_status(config)
             by_hand = [p for p in problems if p[3]]  # setup does not change a hook that is already registered
             # An unreadable file is drift too (exit 1), but setup cannot fix it: the user has to
             unreadable = settings == "unknown"
@@ -678,16 +697,20 @@ def main(argv=None):
             registrations = [f"{event} {name}: {kind}" + (f" (expected {expected})" if expected else "")
                              for event, name, kind, _, expected in problems]
             payload = {"command": "check", "drift": drift, "settings": settings, "registrations": registrations,
+                       "shape": shape,
                        "extra": extra, "targets": [{"path": t.rel, "status": t.status} for t in targets]}
             lines = [f"{t.status:<9} {t.rel}" for t in targets] + [f"{'extra':<9} {rel}" for rel in extra]
             lines += [f"settings  {settings}"] + [f"{'register':<9} {text}" for text in registrations]
             lines.append(f"drift: {'yes' if drift else 'no'}")
             if unreadable:
                 lines.append(f"{SETTINGS} could not be read (unreadable or not valid JSON); fix or restore it")
-            if (unregistered and len(by_hand) < len(problems)) or settings == "async-duplicate":
+            if shape:
+                lines.append(f"{SETTINGS} has a shape that setup refuses ({shape}); fix it by hand")
+            elif (unregistered and len(by_hand) < len(problems)) or settings == "async-duplicate":
                 lines.append("next: run python install.py setup to fix the hook registrations in settings.json")
             if by_hand:
-                lines.append("next: fix the entries marked matcher or sync in settings.json by hand; "
+                entries = ", ".join(f"{event} {name} ({kind})" for event, name, kind, hand, _ in problems if hand)
+                lines.append(f"next: fix these entries in settings.json by hand: {entries}; "
                              "setup does not change a hook that is already registered")
             emit(args, payload, lines)
             return 1 if drift else 0
