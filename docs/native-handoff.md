@@ -1425,20 +1425,29 @@ description and Important count and the expected line
   delivered to you as a message from … (its SubagentHandback call)" or "This agent has not
   reported yet: … will deliver its report through SubagentHandback") starting a line within
   its first 600 characters; a report that quotes the phrase elsewhere is the report. A
+  pointing foreground result that carries the report itself (`toolUseResult.handbackReport.text`)
+  is judged on that text at once. A
   background or pointing result's report is the agent's hand-back message
   (`<agent-message from="<agent id>">` then `[Subagent hand-back]`) or its completed
   task-notification `<result>` that is not such a pointer, read from main-session user lines
   and, when it was delivered while the main session was mid-turn, from `queued_command`
   attachment lines (`attachment.prompt`; these lines have no `message`). The report may be
-  written before or after the `Agent` result. Sidechain lines are never read.
+  written before or after the `Agent` result. Every frame in a line is read, in order; a
+  frame quoted inside another frame's report is part of that report. Sidechain lines are
+  never read.
 - **Waits.** A review still running (no result yet, or a background run whose report has
   not arrived) keeps its marker, and so do a subagent's `Stop`, running
   `background_tasks` and a `needs input:` or `failed:` line, as for the gates. A review
   still unfinished at a `Stop` more than 4 hours after its dispatch (the marker's mtime) is
   dropped with no block: background reviews take up to about an hour, so its result was
-  lost, and a kept marker would send every later `Stop` to the interpreter. `prune` removes
+  lost, and a kept marker would send every later `Stop` to the interpreter. The limit also
+  holds on a `Stop` with running `background_tasks` or a `needs input:` or `failed:` line:
+  when a marker is past it, the transcript is read and an overdue review is dropped unless it
+  finished with Important findings and no `Dispositions:` line after it, which the next
+  deciding `Stop` still asks for. With an unreadable transcript every marker past the limit is
+  dropped unread, the rest kept. `prune` removes
   the markers of sessions that ended first, with the push counters.
 - **Transcripts.** Compaction and resume append to the same transcript, so the review is
   still found; a review missing from the `Stop`'s transcript (after `/clear`) is dropped
   with no block. An unreadable transcript or any internal error answers `{}` and keeps the
-  markers.
+  markers (an unreadable transcript drops those past the 4 hour limit).

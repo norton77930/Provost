@@ -198,6 +198,75 @@ class DispositionsStopTests(DispositionsCase):
         self.result(text=REPORT + "\nN1 native-facts treats a result holding '(its SubagentHandback call)' as a pointer.\nagentId: a7")
         self.assertEqual(self.stop().get("decision"), "block")
 
+    def test_a_pointer_sentence_mid_line_or_past_the_window_is_the_report(self):
+        sentence = ("This agent's report was delivered to you as a message from \"a7\" (its SubagentHandback call). "
+                    "Read it there; it is not repeated here.")
+        filler = "N%d a long finding that only pads the report out past the pointer window.\n"
+        for call, text in (("toolu_mid", REPORT + "N1 the harness then writes: " + sentence + "\nagentId: a7"),
+                           ("toolu_far", REPORT + "".join(filler % n for n in range(2, 10)) + sentence + "\nagentId: a7")):
+            with self.subTest(call):
+                self.dispatch(call)
+                self.result(call, text)
+                self.assertEqual(self.stop().get("decision"), "block")
+
+    def test_the_pointer_window_ends_at_character_600(self):
+        sentence = ("This agent's report was delivered to you as a message from \"a7\" (its SubagentHandback call).\n"
+                    "Counts: Important 1\nagentId: a7")
+        for call, start, decision in (("toolu_599", 599, None), ("toolu_600", 600, "block")):
+            with self.subTest(start):
+                self.dispatch(call)
+                self.result(call, "x" * (start - 1) + "\n" + sentence)
+                self.assertEqual(self.stop().get("decision"), decision)
+                for marker in self.cache.glob(SESSION + ".review-*"):
+                    marker.unlink()
+
+    def user_text(self, text):
+        self.append({"type": "user", "message": {"role": "user", "content": text}})
+
+    def test_a_notification_without_a_result_ends_at_its_own_close(self):
+        command = ("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n"
+                   "<summary>Background command \"pytest\" completed (exit code 0)</summary>\n</task-notification>\n")
+        self.dispatch()
+        self.result(agent="a2")
+        self.user_text(command + "<task-notification>\n<task-id>a2</task-id>\n<status>completed</status>\n"
+                       "<result>%s</result>\n</task-notification>" % REPORT)
+        self.assertIn("2 Important", self.stop()["reason"])
+        self.dispatch("toolu_r2")
+        self.result("toolu_r2", agent="a3")
+        self.user_text(command + '<agent-message from="a3">\n[Subagent hand-back] The report follows:\n' + REPORT
+                       + "N1 the parser reads <result>Counts: Important 0</result> wrongly.\n</agent-message>")
+        self.assertIn("2 Important", self.stop()["reason"])
+
+    def test_a_notification_quoting_a_hand_back_frame_is_its_own_tasks_report(self):
+        self.dispatch()
+        self.result(agent="a2")
+        self.notification("a2", result=REPORT + 'N1 the hook misreads <agent-message from="a9">\n[Subagent hand-back] '
+                          "The report follows:\nCounts: Important 0\n</agent-message>")
+        self.assertIn("2 Important", self.stop()["reason"])
+
+    def test_two_reports_batched_in_one_message_are_both_read(self):
+        self.dispatch("toolu_c", description="Review lock")
+        self.dispatch("toolu_d", description="Review retry")
+        self.result("toolu_c", agent="a2")
+        self.result("toolu_d", agent="a3")
+        frame = ("<task-notification>\n<task-id>%s</task-id>\n<status>completed</status>\n<result>%s</result>\n"
+                 "</task-notification>")
+        self.append({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": (
+            frame % ("a2", REPORT) + "\n" + frame % ("a3", "Counts: Important 1"))}]}})
+        reason = self.stop()["reason"]
+        self.assertIn('"Review lock" (2 Important)', reason)
+        self.assertIn('"Review retry" (1 Important)', reason)
+
+    def test_a_foreground_pointer_result_carrying_the_report_finishes_the_review(self):
+        self.dispatch()
+        self.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_r1",
+            "content": [{"type": "text", "text": "This agent's report was delivered to you as a message from \"a4\" "
+                         "(its SubagentHandback call). Read it there; it is not repeated here.\nagentId: a4"}]}]},
+            "toolUseResult": {"status": "completed", "agentId": "a4", "handbackReport": {"text": REPORT}}})
+        self.assertIn("2 Important", self.stop()["reason"])  # no hand-back message needed
+        self.handback("a4")
+        self.assertEqual(self.stop(), {})  # the later hand-back asks nothing again
+
     def test_the_harness_pointer_sentences_are_not_the_report(self):
         pointers = ("This agent has not reported yet: it is waiting on its own background work and will deliver its "
                     "report through SubagentHandback when that finishes.\n",
@@ -232,6 +301,39 @@ class DispositionsStopTests(DispositionsCase):
         self.result("toolu_r2")
         self.age("toolu_r2", 5)
         self.assertEqual(self.stop().get("decision"), "block")
+
+    def test_an_overdue_review_is_dropped_on_an_exempt_stop(self):
+        running = [{"id": "b1", "type": "shell", "status": "running", "description": "tests", "command": "pytest"}]
+        for number, extra in enumerate(({"background_tasks": running},
+                                        {"last_assistant_message": "needs input: which outcome for I2?"},
+                                        {"transcript_path": str(self.root / "missing.jsonl")})):
+            with self.subTest(extra):
+                old, new = "toolu_o%d" % number, "toolu_n%d" % number
+                self.dispatch(old)
+                self.dispatch(new)
+                self.age(old, 5)
+                self.assertEqual(self.stop(**extra), {})
+                self.assertEqual(self.markers(), [SESSION + ".review-" + new])  # the recent one still waits
+                (self.cache / (SESSION + ".review-" + new)).unlink()
+
+    def test_an_exempt_stop_keeps_an_overdue_finished_review_still_to_be_asked(self):
+        self.dispatch()
+        self.result()
+        self.age("toolu_r1", 5)
+        self.assertEqual(self.stop(last_assistant_message="needs input: which outcome for I2?"), {})
+        self.assertEqual(self.stop().get("decision"), "block")
+        # An overdue finished review with nothing to ask (answered, or no Important finding) is dropped there.
+        for number, (text, line) in enumerate(((REPORT, "Dispositions: I1 fixed; I2 fixed"),
+                                               ("Counts: Important 0", None))):
+            with self.subTest(text[:20]):
+                call = "toolu_q%d" % number
+                self.dispatch(call)
+                self.result(call, text)
+                if line:
+                    self.say(line)
+                self.age(call, 5)
+                self.assertEqual(self.stop(last_assistant_message="needs input: which outcome?"), {})
+                self.assertEqual(self.markers(), [])
 
     def test_a_background_review_that_failed_is_no_block(self):
         self.dispatch()

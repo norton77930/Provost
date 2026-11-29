@@ -38,10 +38,15 @@ set -uo pipefail
 # Config file: $PROVOST_CONFIG, else <provost dir>/config.json when this script is installed as
 # <provost dir>/runtime/<name>/hooks/native-facts (read from its own path, . and .. collapsed
 # lexically, no process, links not resolved), else ~/.claude/provost/config.json. Same rule as
-# hooks/native-event.
+# hooks/native-event, except that ~ is read as Python's Path.home() reads it (#159): USERPROFILE,
+# not HOME, under Git Bash or Cygwin (Windows Python), so the hook sees the folder Python writes.
 config_file="${PROVOST_CONFIG:-}"
 if [[ -z "$config_file" ]]; then
-    config_file="${HOME}/.claude/provost/config.json"
+    _home="${HOME:-}"
+    if [[ ( "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ) && -n "${USERPROFILE:-}" ]]; then
+        _home="${USERPROFILE//\\//}"
+    fi
+    config_file="${_home}/.claude/provost/config.json"
     _abs="${BASH_SOURCE[0]//\\//}"
     [[ "$_abs" == /* || "$_abs" == [A-Za-z]:/* ]] || _abs="${PWD}/${_abs}"
     # Collapse . and .. segments lexically (links stay unresolved, no process); a .. above the
@@ -144,6 +149,34 @@ same() {
     return "$rc"
 }
 
+# pointer_result: the notification prompt in $val only points at a hand-back delivery, read as
+# provost_runtime.dispositions POINTER and POINTER_WINDOW read it: one of the harness's two pointer
+# sentences starting a line (after spaces or tabs) within the first 600 characters of its <result>
+# (of the whole prompt without one), counted on the raw JSON text, where an escape such as \n is
+# two characters. A report that quotes a phrase elsewhere is the report. The <result> offset is
+# binary-searched: a *...* or =~ test is linear, ${val#*...} costs the square of the distance.
+ptr_re='^( |\\t)*This agent('"'"'s report was delivered to you as a message from \\"[A-Za-z0-9_-]+\\" \(its SubagentHandback call\)| has not reported yet:([^\\]|\\[^n])* will deliver its report through SubagentHandback)'
+pointer_result() {
+    local start=0 lo hi mid rest line offset=0 res_re="${lt}result${gt}"
+    if [[ "$val" =~ $res_re ]]; then
+        lo=0 hi=${#val}
+        while (( lo < hi )); do
+            mid=$(( (lo + hi) / 2 ))
+            if [[ "${val:0:mid}" =~ $res_re ]]; then hi=$mid; else lo=$(( mid + 1 )); fi
+        done
+        start=$lo
+    fi
+    rest="${val:start:1200}"
+    while (( offset < 600 )); do
+        [[ "$rest" =~ $ptr_re ]] && return 0
+        [[ "$rest" == *'\n'* ]] || return 1
+        line="${rest%%'\n'*}"
+        offset=$(( offset + ${#line} + 2 ))
+        rest="${rest:${#line}+2}"
+    done
+    return 1
+}
+
 val=""
 get "$head" hook_event_name
 event="$val"
@@ -175,11 +208,10 @@ if [[ "$event" == UserPromptSubmit && "$session_id" =~ ^[A-Za-z0-9-]+$ ]]; then
         # A subagent's result arrives as a prompt that starts with its hand-back
         # message (optionally behind the "Another Claude session" wrapper), or as a
         # <task-notification> for an agent ("<summary>Agent ...", first <status>
-        # completed) that does not just point at a SubagentHandback delivery: the
-        # pointer "(its SubagentHandback call)" or the interim "... will deliver
-        # its report through SubagentHandback ...". A result that merely mentions
-        # SubagentHandback still counts. A UserPromptSubmit has no tool_input, so
-        # the prompt is read from the whole input.
+        # completed) that does not just point at a SubagentHandback delivery
+        # (pointer_result). A result that merely mentions SubagentHandback or quotes
+        # a pointer phrase elsewhere still counts. A UserPromptSubmit has no
+        # tool_input, so the prompt is read from the whole input.
         hand_re='^'"$ws"'(Another Claude session sent a message:'"$ws"')?'"$lt"'agent-message from=\\"([^"\\]|\\[^"])*\\"'"$gt$ws"'\[Subagent hand-back\]'
         status_re="${lt}status${gt}([A-Za-z_-]*)${lt}"
         summary_re="${lt}summary${gt}(Agent )?"
@@ -187,10 +219,9 @@ if [[ "$event" == UserPromptSubmit && "$session_id" =~ ^[A-Za-z0-9-]+$ ]]; then
         if get "$input" prompt; then
             if [[ "$val" =~ $hand_re ]]; then
                 result=true
-            elif [[ "$val" =~ $note_re && "$val" != *'(its SubagentHandback call)'* \
-                    && "$val" != *'will deliver its report through SubagentHandback'* ]] \
+            elif [[ "$val" =~ $note_re ]] \
                     && [[ "$val" =~ $status_re && "${BASH_REMATCH[3]}" == completed ]] \
-                    && [[ "$val" =~ $summary_re && -n "${BASH_REMATCH[3]}" ]]; then
+                    && [[ "$val" =~ $summary_re && -n "${BASH_REMATCH[3]}" ]] && ! pointer_result; then
                 result=true
             fi
         fi
