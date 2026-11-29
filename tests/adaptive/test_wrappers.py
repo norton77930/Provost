@@ -385,10 +385,49 @@ class AcceptanceGateFastPathTests(FixtureCase):
         self.assertFalse(self.started(self.event(self.root, "PreToolUse")))  # an implementer dispatch
 
     def test_marker_folder_of_an_installed_runtime_without_provost_config(self):
-        cache = self.provost_home / ".claude" / "provost" / "cache" / "acceptance"  # HOME is provost_home here
+        from unittest import mock
+        from provost_runtime.config import config_path
+        env = {"PROVOST_CONFIG": "", "USERPROFILE": str(self.provost_home)}  # never the real ~ on Windows
+        with mock.patch.dict(os.environ, env):
+            cache = config_path().parent / "cache" / "acceptance"  # ~/.claude/provost as Python reads ~
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "s1.review-toolu_1").write_text('"t"', encoding="utf-8")
+        self.assertTrue(self.started(self.event(self.root, "Stop"), env=env))
+
+    def test_marker_folder_of_a_runtime_installed_in_a_provost_folder(self):
+        # _provost_installed (hooks/_python.sh): <provost dir>/runtime/<name>/hooks/acceptance-gate.
+        import shutil
+        provost = self.root / "inst" / "provost"
+        shutil.copytree(REPO / "hooks", provost / "runtime" / "v1" / "hooks")
+        gate = provost / "runtime" / "v1" / "hooks" / "acceptance-gate"
+        cache = provost / "cache" / "acceptance"
+        cache.mkdir(parents=True)
+
+        def started():
+            self.log.unlink(missing_ok=True)
+            result = self.run_bash(gate, path_dirs=[self.bin], stdin=self.event(self.root, "Stop"),
+                                   env={"PROVOST_CONFIG": ""})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return self.log.exists()
+
+        self.assertFalse(started())
+        (self.provost_home / ".claude" / "provost" / "cache" / "acceptance").mkdir(parents=True)
+        (self.provost_home / ".claude" / "provost" / "cache" / "acceptance" / "s1.review-toolu_1").write_text(
+            '"t"', encoding="utf-8")
+        self.assertFalse(started())  # HOME's folder is not this runtime's
+        (cache / "s1.review-toolu_1").write_text('"t"', encoding="utf-8")
+        self.assertTrue(started())
+
+    def test_marker_folder_matches_python_when_home_and_userprofile_differ(self):
+        # Checkout mode: Python's Path.home() reads USERPROFILE on Windows and HOME elsewhere (#159).
+        from unittest import mock
+        from provost_runtime.config import config_path
+        env = {"PROVOST_CONFIG": "", "HOME": str(self.root / "bash-home"), "USERPROFILE": str(self.root / "win-home")}
+        with mock.patch.dict(os.environ, env):
+            cache = config_path().parent / "cache" / "acceptance"  # where dispositions.note writes the marker
         cache.mkdir(parents=True)
         (cache / "s1.review-toolu_1").write_text('"t"', encoding="utf-8")
-        self.assertTrue(self.started(self.event(self.root, "Stop"), env={"PROVOST_CONFIG": ""}))
+        self.assertTrue(self.started(self.event(self.root, "Stop"), env=env))
 
     def test_a_code_reviewer_dispatch_reaches_python_without_an_acceptance_file(self):
         dispatch = json.dumps({"session_id": "s1", "transcript_path": str(self.root / "t.jsonl"),

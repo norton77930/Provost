@@ -486,6 +486,58 @@ class NativeFactsTests(FixtureCase):
             self.assertEqual(self.prompt(text=text), {}, text[-60:])
         self.assertEqual(self.flags(), [])
 
+    def test_a_report_mentioning_the_pointer_phrases_reminds(self):
+        # Only a pointer sentence starting a line near the start of the result is a pointer (#159), as in
+        # provost_runtime.dispositions; a report quoting it after its findings is the report.
+        report = "Counts: Important 1\nI1 the lock leaks.\n"
+        for quoted in ("N1 native-facts treats a result holding '(its SubagentHandback call)' as a pointer.",
+                       "N1 an agent that will deliver its report through SubagentHandback is skipped.",
+                       "N1 the harness writes: This agent's report was delivered to you as a message from "
+                       "\"a1b2\" (its SubagentHandback call).",
+                       "x" * 600 + "\nThis agent's report was delivered to you as a message from \"a1b2\" "
+                       "(its SubagentHandback call)."):
+            self.assertResultReminder(self.notification(result=report + quoted))
+
+    def test_pointer_sentences_after_a_harness_note_do_not_remind(self):
+        note = ("<artifact-content-authored-by-others/>\nThis agent read Artifact content written by people other "
+                "than you.\n\n  ")
+        for pointer in ("This agent's report was delivered to you as a message from \"a1b2\" (its SubagentHandback "
+                        "call). Read it there.",
+                        "This agent has not reported yet: it is waiting on its own background work and will "
+                        "deliver its report through SubagentHandback when that finishes."):
+            self.assertEqual(self.prompt(text=self.notification(result=note + pointer)), {}, pointer[:30])
+            self.assertEqual(self.prompt(text=self.notification(result="\t" + pointer).replace("<result>", "<result>\n")),
+                             {}, pointer[:30])
+
+    def test_config_folder_matches_python_when_home_and_userprofile_differ(self):
+        # Checkout mode: Python's Path.home() reads USERPROFILE on Windows and HOME elsewhere; the hook must
+        # read the config and facts folder from the same place (#159).
+        import os
+        from unittest import mock
+        from provost_runtime.config import config_path
+        env = {"PROVOST_CONFIG": "", "HOME": str(self.root / "bash-home"), "USERPROFILE": str(self.root / "win-home")}
+        with mock.patch.dict(os.environ, env):
+            config = config_path()
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps(self.cfg), encoding="utf-8")
+        (config.parent / "cache" / "facts").mkdir(parents=True)
+        (config.parent / "cache" / "facts" / (SESSION + ".enabled")).touch()
+        out = self.prompt(text=self.handback(), env=env)
+        self.assertIn("a subagent result just arrived", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_installed_hook_reads_its_own_provost_folder(self):
+        provost = self.root / "inst" / "provost"
+        hooks = provost / "runtime" / "v1" / "hooks"
+        hooks.mkdir(parents=True)
+        shutil.copy(HOOK, hooks / "native-facts")
+        (provost / "config.json").write_text(json.dumps(self.cfg), encoding="utf-8")
+        (provost / "cache" / "facts").mkdir(parents=True)
+        (provost / "cache" / "facts" / (SESSION + ".enabled")).touch()
+        stdin = json.dumps({"session_id": SESSION, "hook_event_name": "UserPromptSubmit", "prompt": self.handback()})
+        result = self.run_bash(hooks / "native-facts", stdin=stdin, env={"PROVOST_CONFIG": ""})
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("a subagent result just arrived", result.stdout)
+
     def test_result_and_pending_flag_combine_into_one_context(self):
         (self.facts_dir / f"{SESSION}.pending-dispatch").touch()
         out = self.prompt(text=self.handback())

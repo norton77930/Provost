@@ -45,8 +45,14 @@ if [[ "$input" =~ $event_re ]]; then
             source "${_src%/*}/_python.sh"
             _sourced=1
         fi
+        # ~ as Python's Path.home() reads it, so both sides name one folder (#159): USERPROFILE, not HOME,
+        # under Git Bash or Cygwin (Windows Python), HOME elsewhere.
+        _home="${HOME:-}"
+        if [[ ( "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ) && -n "${USERPROFILE:-}" ]]; then
+            _home="$USERPROFILE"
+        fi
         case "${PROVOST_CONFIG:-}" in
-            "") markers="${_provost_installed:-${HOME:-}/.claude/provost}" ;;
+            "") markers="${_provost_installed:-${_home}/.claude/provost}" ;;
             */* | *\\*) markers="${PROVOST_CONFIG%[/\\]*}" ;;
             *) markers="." ;;
         esac

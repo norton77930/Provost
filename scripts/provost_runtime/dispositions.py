@@ -13,7 +13,9 @@ failed, or gone from the transcript). One file per review means two dispatches i
 shared file, and only this synchronous hook touches these files. hooks/acceptance-gate starts Python on a Stop
 only while such a marker exists, so a session without a pending review keeps its bash-only fast path. A review
 still unfinished at a Stop more than WAIT_LIMIT after its dispatch is dropped with no block, so a lost result
-cannot send every later Stop to Python; `prune` removes markers a session left behind.
+cannot send every later Stop to Python; a Stop that asks nothing (background tasks, a blocker line) still applies that
+limit, keeping only an overdue review whose findings are still to be asked, and an unreadable transcript drops every
+marker past it; `prune` removes markers a session left behind.
 Any error ends the turn with no decision: a broken check must never trap a session.
 """
 import json
@@ -39,7 +41,9 @@ LAUNCHED = "Async agent launched"
 AGENT = re.compile(r"^[A-Za-z0-9_-]+$")
 AGENT_ID = re.compile(r"agentId:\s*([A-Za-z0-9_-]+)")
 HANDBACK = re.compile(r'<agent-message from="([A-Za-z0-9_-]+)">\s*\[Subagent hand-back\]')
+HANDBACK_END = re.compile(r"</agent-message>")
 NOTIFICATION = re.compile(r"<task-notification>\s*<task-id>([A-Za-z0-9_-]+)</task-id>")
+NOTIFICATION_END = re.compile(r"</task-notification>")
 STATUS = re.compile(r"<status>(\w+)</status>")
 RESULT = re.compile(r"<result>(.*?)</result>", re.DOTALL)
 # A result that only points at the hand-back message: one of the harness's two sentences, starting a line within
@@ -92,15 +96,27 @@ def check(event, config_path):
                 pending[call] = marker
         if not pending:
             return None
-        # A legitimate pause, as for the acceptance gates: nothing is decided, so the next Stop asks.
-        if event.get("background_tasks") or _blocker(event.get("last_assistant_message")):
+        # A legitimate pause, as for the acceptance gates: nothing is asked, so the next Stop asks. The wait limit
+        # still holds there: the transcript is read only when a review is overdue, to drop it unless it still has
+        # findings to ask about.
+        exempt = event.get("background_tasks") or _blocker(event.get("last_assistant_message"))
+        if exempt and not any(_overdue(marker) for marker in pending.values()):
             return None
         scanned = _scan(event.get("transcript_path"), set(pending))
-        if scanned is None:
+        if scanned is None:  # nothing can be decided: only the wait limit applies
+            for marker in pending.values():
+                if _overdue(marker):
+                    _forget(marker)
             return None
         reviews, answered_at = scanned
         if _answers(event.get("last_assistant_message")):  # the turn's last text follows every result
             answered_at = float("inf")
+        if exempt:
+            for call, marker in pending.items():
+                state = reviews.get(call)
+                if _overdue(marker) and not (state and state["finished"] and _to_ask(state, answered_at)):
+                    _forget(marker)
+            return None
         asked = []
         for call, marker in sorted(pending.items()):
             state = reviews.get(call)
@@ -113,7 +129,7 @@ def check(event, config_path):
                 continue
             if not _forget(marker):
                 continue
-            if state["important"] > 0 and answered_at <= state["finished_at"]:
+            if _to_ask(state, answered_at):
                 asked.append(state)
         return _reason(asked) if asked else None
     except Exception:
@@ -134,6 +150,11 @@ def _forget(marker):
         return True
     except OSError:
         return False
+
+
+def _to_ask(state, answered_at):
+    """A finished review has Important findings and no Dispositions line after its result."""
+    return state["important"] > 0 and answered_at <= state["finished_at"]
 
 
 def _overdue(marker):
@@ -196,7 +217,12 @@ def _scan(transcript, calls):
                 elif kind == "user" and block.get("type") == "tool_result" and block.get("tool_use_id") in reviews:
                     review, text = reviews[block["tool_use_id"]], _text(block.get("content"))
                     agent = None if block.get("is_error") else _background(text, line.get("toolUseResult"))
-                    if agent in reports:  # its report was written first
+                    carried = None if block.get("is_error") else _carried(line.get("toolUseResult"))
+                    if agent and carried is not None:  # a foreground pointer result holding the report itself
+                        reports.pop(agent, None)
+                        review["finished"], review["finished_at"] = True, number
+                        review["important"] = _important(carried)
+                    elif agent in reports:  # its report was written first
                         review["finished"], review["finished_at"] = True, number
                         review["important"] = reports.pop(agent)[1]
                     elif agent:  # the report comes later
@@ -220,36 +246,65 @@ def _background(text, result):
     return agent if isinstance(agent, str) and AGENT.fullmatch(agent) else None
 
 
+def _carried(result):
+    """The report a foreground run's tool_result carries beside its pointer (toolUseResult.handbackReport.text),
+    else None."""
+    carried = result.get("handbackReport") if isinstance(result, dict) else None
+    text = carried.get("text") if isinstance(carried, dict) else None
+    return text if isinstance(text, str) else None
+
+
 def _pointer(text):
     found = POINTER.search(text)
     return found is not None and found.start() < POINTER_WINDOW
 
 
 def _report(text, waiting, reports, number):
-    """Read a report source, a user line's text or a queued attachment's prompt: an agent's SubagentHandback
-    message, or a completed task-notification whose result is the report (not a pointer to the hand-back); a
-    notification of a failed or killed run reports no finding. It finishes the waiting review of that agent, or is
-    kept in reports (first one per agent) for a tool_result written after it."""
-    found = HANDBACK.search(text)
-    if found:
-        report = text[found.end():]
-    else:
-        found = NOTIFICATION.search(text)
-        if not found:
-            return
-        status, result = STATUS.search(text), RESULT.search(text)
-        if status and status.group(1) != "completed":
-            report = ""
+    """Read a report source, a user line's text or a queued attachment's prompt: each agent's SubagentHandback
+    message, or completed task-notification whose result is the report (not a pointer to the hand-back), in text
+    order; a notification of a failed or killed run reports no finding. A frame quoted inside another frame's report
+    belongs to that report. Each finishes the waiting review of its agent, or is kept in reports (first one per
+    agent) for a tool_result written after it."""
+    for agent, report in _frames(text):
+        if agent in waiting:
+            review = waiting.pop(agent)
+            review["finished"], review["finished_at"], review["important"] = True, number, _important(report)
         else:
-            report = result.group(1) if result else text
-            if _pointer(report):
-                return
-    agent = found.group(1)
-    if agent in waiting:
-        review = waiting.pop(agent)
-        review["finished"], review["finished_at"], review["important"] = True, number, _important(report)
-    else:
-        reports.setdefault(agent, (number, _important(report)))
+            reports.setdefault(agent, (number, _important(report)))
+
+
+def _frames(text):
+    """(agent id, report) of each report frame in text, in order; the scan resumes after a frame's end, so a frame
+    quoted inside a report is never read as one of its own."""
+    position = 0
+    while True:
+        handback, notification = HANDBACK.search(text, position), NOTIFICATION.search(text, position)
+        if handback and (not notification or handback.start() < notification.start()):
+            close = HANDBACK_END.search(text, handback.end())
+            end = close.start() if close else len(text)
+            yield handback.group(1), text[handback.end():end]
+            position = close.end() if close else end
+        elif notification:
+            # A result belongs to this frame only when it opens before the frame's own close; a result-less
+            # notification (a background command, a killed run) ends at that close.
+            result, close = RESULT.search(text, notification.end()), NOTIFICATION_END.search(text, notification.end())
+            if result and close and close.start() < result.start():
+                result = None
+            elif result:
+                close = NOTIFICATION_END.search(text, result.end())
+            end = close.end() if close else len(text)
+            status = STATUS.search(text, notification.end(), result.start() if result else end)
+            position = end
+            if status and status.group(1) != "completed":
+                yield notification.group(1), ""
+                continue
+            report = result.group(1) if result else text[notification.end():end]
+            if not _pointer(report):
+                yield notification.group(1), report
+        else:
+            return
+        if position >= len(text):
+            return
 
 
 def _text(content):
