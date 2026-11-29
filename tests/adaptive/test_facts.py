@@ -259,10 +259,11 @@ class FoldTests(FactsCase):
         data = self.fold(repo)
         self.assertEqual((data["spool_errors"], data["events_captured"], len(data["files"])), (1, 2, 2))
 
-    def test_a_line_nested_near_the_recursion_limit_never_raises_from_parse(self):  # #165: loads, then encoded may fail
-        for depth in range(900, 1100):
-            events, invalid = facts._parse(b"[" * depth + b"]" * depth)
-            self.assertEqual((events, invalid), ([], 1), depth)
+    def test_a_line_that_loads_but_fails_to_re_encode_with_recursion_is_counted_invalid(self):  # #165
+        line = json.dumps(self.edit(self.root / "x.py", self.now - 9, self.root)).encode("utf-8")
+        self.assertEqual(facts._parse(line)[1], 0)  # a valid event line
+        with mock.patch.object(facts, "encoded", side_effect=RecursionError):  # loads fit, json.dumps did not
+            self.assertEqual(facts._parse(line), ([], 1))
 
     def test_lone_surrogate_line_is_counted_and_the_spool_released(self):
         repo = self.repo("a")

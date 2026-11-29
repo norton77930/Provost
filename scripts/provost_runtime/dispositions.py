@@ -273,9 +273,24 @@ def _report(text, waiting, reports, number):
             reports.setdefault(agent, (number, _important(report)))
 
 
+def _next_frame(text, position):
+    """Where the next frame opens at or after position: at the start of the text or of a line, as the harness
+    writes one; a frame opened mid-line (quoted in an agent description) is not a boundary. len(text) if none."""
+    starts = []
+    for pattern in (HANDBACK, NOTIFICATION):
+        for match in pattern.finditer(text, position):
+            if match.start() == 0 or text[match.start() - 1] == "\n":
+                starts.append(match.start())
+                break
+    return min(starts, default=len(text))
+
+
 def _frames(text):
     """(agent id, report) of each report frame in text, in order; the scan resumes after a frame's end, so a frame
-    quoted inside a report is never read as one of its own."""
+    quoted inside a report is not read as one of its own, provided the report's close tag follows it. A
+    notification is bounded by the next line-start frame, so a result-less one does not take that frame's result;
+    a result that opens before the bound is the notification's even when it runs past the bound (an unclosed
+    <result> can still span into the next frame), and the frame ends no earlier than that result."""
     position = 0
     while True:
         handback, notification = HANDBACK.search(text, position), NOTIFICATION.search(text, position)
@@ -285,14 +300,17 @@ def _frames(text):
             yield handback.group(1), text[handback.end():end]
             position = close.end() if close else end
         elif notification:
-            # A result belongs to this frame only when it opens before the frame's own close; a result-less
-            # notification (a background command, a killed run) ends at that close.
-            result, close = RESULT.search(text, notification.end()), NOTIFICATION_END.search(text, notification.end())
-            if result and close and close.start() < result.start():
+            # The frame stops where the next frame starts. A result belongs to it when it opens before that
+            # bound, and the frame ends at the first close after its result (a literal close tag in the summary
+            # does not hide it), or at the result's end when none follows; a result-less notification (a
+            # background command, a killed run) ends at its own close before the bound, or at the bound.
+            bound = _next_frame(text, notification.end())
+            result = RESULT.search(text, notification.end())
+            if result and result.start() >= bound:
                 result = None
-            elif result:
-                close = NOTIFICATION_END.search(text, result.end())
-            end = close.end() if close else len(text)
+            close = (NOTIFICATION_END.search(text, result.end()) if result
+                     else NOTIFICATION_END.search(text, notification.end(), bound))
+            end = close.end() if close else max(bound, result.end() if result else 0)
             status = STATUS.search(text, notification.end(), result.start() if result else end)
             position = end
             if status and status.group(1) != "completed":

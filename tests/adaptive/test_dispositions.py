@@ -237,6 +237,48 @@ class DispositionsStopTests(DispositionsCase):
                        + "N1 the parser reads <result>Counts: Important 0</result> wrongly.\n</agent-message>")
         self.assertIn("2 Important", self.stop()["reason"])
 
+    def test_a_notification_whose_summary_holds_a_close_tag_still_has_its_result_read(self):  # #165
+        self.dispatch()
+        self.result(agent="a2")
+        self.user_text("<task-notification>\n<task-id>a2</task-id>\n<status>completed</status>\n"
+                       '<summary>Agent "Review the </task-notification> handling" completed</summary>\n'
+                       "<result>%s</result>\n</task-notification>" % REPORT)
+        self.assertIn("2 Important", self.stop()["reason"])
+
+    def test_a_notification_missing_its_close_never_takes_the_next_ones_result(self):  # #165
+        self.dispatch("toolu_c", description="Review lock")
+        self.dispatch("toolu_d", description="Review retry")
+        self.result("toolu_c", agent="a2")
+        self.result("toolu_d", agent="a3")
+        self.user_text("<task-notification>\n<task-id>a2</task-id>\n<status>completed</status>\n"
+                       '<summary>Agent "Review lock" completed</summary>\n'  # no result, no close
+                       "<task-notification>\n<task-id>a3</task-id>\n<status>completed</status>\n"
+                       "<result>%s</result>\n</task-notification>" % REPORT)
+        reason = self.stop()["reason"]
+        self.assertIn('"Review retry" (2 Important)', reason)
+        self.assertNotIn("Review lock", reason)
+
+    def test_a_frame_open_in_the_summary_does_not_hide_the_result(self):  # #165
+        self.dispatch()
+        self.result(agent="a2")
+        self.user_text("<task-notification>\n<task-id>a2</task-id>\n<status>completed</status>\n"
+                       '<summary>Agent "Review <task-notification><task-id>a9</task-id> parsing" completed</summary>\n'
+                       "<result>%s</result>\n</task-notification>" % REPORT)
+        self.assertIn("2 Important", self.stop()["reason"])
+
+    def test_an_unclosed_notification_ends_after_its_result_so_a_quoted_frame_is_not_read(self):  # #165
+        self.dispatch("toolu_c", description="Review lock")
+        self.dispatch("toolu_d", description="Review retry")
+        self.result("toolu_c", agent="a2")
+        self.result("toolu_d", agent="a3")
+        self.user_text("<task-notification>\n<task-id>a2</task-id>\n<status>completed</status>\n"
+                       "<result>%s" % REPORT  # no </task-notification> after the result
+                       + 'N1 the hook misreads\n<agent-message from="a3">\n[Subagent hand-back] The report follows:\n'
+                       "Counts: Important 3\n</agent-message>\n</result>")
+        reason = self.stop()["reason"]
+        self.assertIn('"Review lock" (2 Important)', reason)
+        self.assertNotIn("Review retry", reason)
+
     def test_a_notification_quoting_a_hand_back_frame_is_its_own_tasks_report(self):
         self.dispatch()
         self.result(agent="a2")
