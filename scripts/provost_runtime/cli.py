@@ -308,7 +308,7 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=True))
         return 0
     except (ConfigError, StoreError) as exc:
-        detail = getattr(exc, "detail", None)
+        detail = search.redact(getattr(exc, "detail", None))  # a stored card's key names are quoted
         extra = search.redact(getattr(exc, "extra", None) or {})  # choices quote card text
         print(json.dumps({"error": str(exc), **({"detail": detail} if detail else {}), **extra}))
         return 1

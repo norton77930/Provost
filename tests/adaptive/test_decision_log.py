@@ -265,6 +265,21 @@ class DecisionLogTests(FixtureCase):
                                         'ref: non-empty string, item?: string}')
         self.assertNotIn("secret-value", json.dumps(out))
 
+    def test_an_unexpected_key_name_in_a_stored_card_is_redacted_in_the_error_detail(self):  # #165
+        self.record(self.request())
+        code, taken = self.runtime("snapshot", "--request-id", "e1")
+        self.assertEqual(code, 0, taken)
+        secret = "ghp_" + "x" * 20  # fake; only the pattern matters
+        stored = {k: v for k, v in store.latest(self.root, "s1").items() if k != "checksum"}
+        stored["payload"] = dict(stored["payload"], **{secret: "v"})  # sealed: only the key name is at fault
+        store.atomic_write(store.handoff_home(),
+                           store.session_dir(self.root, "s1") / "snapshots" / (stored["snapshot_id"] + ".json"),
+                           store._seal(stored))
+        code, out = self.runtime("snapshot", "--request-id", "e2")  # reads the stored snapshot back
+        self.assertEqual((code, out["error"]), (1, "INVALID_PAYLOAD"))
+        self.assertEqual(out["detail"], "stored card: unexpected: [REDACTED]")
+        self.assertNotIn(secret, json.dumps(out))
+
     def test_a_stored_card_failure_without_a_detail_is_re_raised_unchanged(self):  # #165 pin
         with self.assertRaises(store.StoreError) as caught:
             store.validate_stored_payload(self.payload(), 3)  # an unknown schema version carries no detail
