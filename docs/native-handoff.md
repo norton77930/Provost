@@ -961,6 +961,13 @@ UserPromptSubmit, and Stop twice: the async declaration scan and the synchronous
 installation and never touches `settings.json`. The full
 registration JSON is under [Install](../README.md#install) in the README.
 
+An install that ran off `~/.claude/provost` and is now set up with `--config-dir X` reads
+`X/provost`, which starts empty. To keep its records, copy `~/.claude/provost/handoffs`
+to `X/provost/` before the first session under `X` (copy rather than move while the
+`~/.claude` install is still in use), or set `PROVOST_HOME` to the old `provost`
+directory. Either way `config.json` and the facts and acceptance caches still come from
+`X/provost`, so carry over a customised `config.json` by hand.
+
 `python install.py install` copies the runtime and the repository's `/handoff` skill
 (`skills/handoff/SKILL.md`) into the Claude config dir; `python install.py check`
 reports the skill like every other target (`missing`, `modified` or `ok`). The first
@@ -1076,7 +1083,8 @@ that covers the registered one and in the registered sync mode (on `Stop`, the a
 declaration scan and the synchronous [acceptance gate](#acceptance-gates) are two
 entries). Timeouts are not compared. Each unmet entry is named on a `register` line and
 in the `registrations` list of `--json` as `<Event> <hook>: missing`,
-`matcher (expected ...)` or `sync (expected ...)`; only event names, hook names and the
+`matcher (expected ...)`, `sync (expected ...)` or `duplicate (expected ...)` (the
+hook runs a second time in the other sync mode beside its registered entry); only event names, hook names and the
 expected values are printed, never anything from `settings.json`.
 
 A matcher is judged by what it covers, not by its spelling: an absent, empty or `"*"`
@@ -1087,11 +1095,18 @@ even when it would fire. `UserPromptSubmit` and `Stop` ignore the matcher, so an
 passes there.
 
 An unmet entry counts as drift: `check` exits non-zero and tells you to run
-`python install.py setup` for what `setup` can add, and to fix by hand an entry marked
-`matcher` or `sync` that `setup` would leave, because it does not change a hook that is
-already registered. A `settings.json` that cannot be read or is not valid JSON is
+`python install.py setup` for what `setup` can add, and to fix by hand the entries it names
+(`matcher`, `sync` or `duplicate`) that `setup` would leave, because it does not change a
+hook that is already registered. A `settings.json` whose top level or `hooks` is not an
+object, or that is nested too deeply for `setup` to write back, is reported on a shape
+line and as `shape` in `--json`; `setup` refuses such a file, so `check` says to fix it
+by hand instead of pointing at `setup`. A `settings.json` that cannot be read or is not valid JSON is
 `settings: unknown`, which is drift too (exit 1) and has to be fixed or restored by
 hand.
+
+`"disableAllHooks": true` in `settings.json` turns every hook off. `check` names it on
+a line of its own and as `hooks_disabled` in `--json`, but does not count it as drift:
+the status and exit code stay what the registrations give.
 
 Do not register any of these hooks for `SubagentStop`. That event's context is delivered
 to the subagent's own conversation and keeps the subagent running, so it would loop
