@@ -34,6 +34,9 @@ SESSION = re.compile(r"^[A-Za-z0-9-]+$")  # store.CACHE_SESSION: ids the cache f
 # A blocker line: optional bullet (- or *), quote (>) and bold (** or __) before `needs input:` or `failed:`.
 BLOCKER = re.compile(r"^[ \t]*(?:[-*][ \t]+|>[ \t]*)*(?:\*\*|__)?(?:needs input|failed)(?:\*\*|__)?:",
                      re.IGNORECASE | re.MULTILINE)
+JUDGE_FAILED = "stale: could not be judged, "  # a gate's state when the checker itself raised, then the error class
+DIGEST_FAILED = "could not be digested ("  # a file problem in a stale reason: the digest raised something but OSError/ValueError
+READ_FAILED = "could not be read ("  # a file's problem when the checker itself raised, then the error class and ")"
 KINDS = ("machine", "live", "visual", "review", "human")
 STATUSES = ("pass", "fail", "pending")
 OPTIONAL = ("ranAt", "evidence", "source")
@@ -108,7 +111,7 @@ def check(event, config_path=None):
                 malformed.append((path, str(exc)))
                 continue
             except Exception as exc:  # one file that cannot be judged is reported alone, the rest are judged
-                malformed.append((path, "could not be read (%s)" % type(exc).__name__))
+                malformed.append((path, "%s%s)" % (READ_FAILED, type(exc).__name__)))
                 continue
             if "closed" in data:  # finished work: load() guarantees the reason
                 continue
@@ -117,7 +120,7 @@ def check(event, config_path=None):
                 try:
                     state = unmet_state(item, edited, event["cwd"], tree)
                 except Exception as exc:  # one gate that cannot be judged is stale and named, the rest are judged
-                    state = "stale: could not be judged, %s" % type(exc).__name__
+                    state = JUDGE_FAILED + type(exc).__name__
                 if state:
                     held.append((item["id"], state))
             if held:
@@ -287,30 +290,40 @@ def _files_changed(gate, cwd):
               else "stale: files changed since the check")
     try:
         current = digest(gate["files"], cwd)
-    except OSError as exc:  # deleted or unreadable: changed, and named
-        return "%s (%s unreadable, now %s)" % (reason, exc.filename or "a file", _readable_digest(gate["files"], cwd))
-    except ValueError:  # a name open() rejects (NUL, a lone surrogate): changed, whichever file sorts first
-        return "%s (invalid file name %s, now %s)" % (reason, _invalid_names(gate["files"], cwd),
-                                                      _readable_digest(gate["files"], cwd))
-    except Exception:
-        # Fail-open, as for an unreadable edit history: a digest that cannot be computed for any other
-        # reason is an unknown state, and an unknown state never holds the turn.
-        return None
+    except Exception as exc:  # any failure is a changed state: the files that cannot be digested are named, in any order
+        return "%s (%s, now %s)" % (reason, _digest_problems(gate["files"], cwd, exc), _readable_digest(gate["files"], cwd))
     return None if current == gate["digest"] else "%s (now %s)" % (reason, current[:SHORT_DIGEST])
 
 
-def _invalid_names(files, cwd):
-    """The names of files that open() rejects as invalid, as escaped text (a NUL never reaches the reason raw).
-    Never raises."""
-    names = []
+def _digest_problems(files, cwd, failure):
+    """Which of files cannot be digested and why, each tried alone so that the answer does not depend on the
+    order they sort in (see _problem()). When every file reads fine alone (one that changed between the two
+    reads), the failure of the whole digest is named instead. Never raises."""
+    problems = []
     for name in files:
         try:
             digest([name], cwd)
-        except ValueError:
-            names.append(ascii(name))
-        except Exception:  # unreadable or anything else: not an invalid name
-            pass
-    return ", ".join(names) or "a name"
+        except Exception as exc:
+            problems.append(_problem(name, exc))
+    return ", ".join(problems) or _problem(None, failure)
+
+
+def _problem(name, exc):
+    """One file's problem as text for a reason line: `invalid file name <escaped>` (a name open() rejects: NUL,
+    a lone surrogate), `<path> unreadable` (OSError, at the path it names when it names one) or `<name> could not
+    be digested (<error class>)`. name is None when the failure is not tied to a file."""
+    if isinstance(exc, ValueError):
+        return "invalid file name %s" % ascii(name) if name is not None else "an invalid file name"
+    if isinstance(exc, OSError):
+        where = exc.filename if isinstance(exc.filename, str) else name
+        return "%s unreadable" % (_shown(where) if where is not None else "a file")
+    return "%s %s%s)" % (_shown(name) if name is not None else "a file", DIGEST_FAILED, type(exc).__name__)
+
+
+def _shown(name):
+    """A file name for a reason line: as written, or escaped when it holds a character that must not reach the
+    reason raw (a NUL, a lone surrogate, a control character)."""
+    return name if name.isprintable() else ascii(name)
 
 
 def _readable_digest(files, cwd):
@@ -356,7 +369,7 @@ def last_edit(event):
         try:
             line = json.loads(raw)
             content = line["message"]["content"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):  # RecursionError: a line nested too deeply
             continue
         if line.get("isSidechain") or not isinstance(content, list):
             continue
@@ -578,7 +591,7 @@ def session_files(event, directory):
             try:
                 line = json.loads(raw)
                 content = line["message"]["content"]
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, RecursionError):  # RecursionError: a line nested too deeply
                 continue
             if line.get("isSidechain") or not isinstance(content, list):
                 continue
@@ -685,11 +698,21 @@ def _when(text):
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+def _checker_failed(state):
+    """True for a gate state that the checker's own failure caused, which rerunning and restamping cannot clear:
+    it could not judge the gate, or the digest of its files raised something but OSError or ValueError."""
+    return state.startswith(JUDGE_FAILED) or DIGEST_FAILED in state
+
+
 def _reason(unmet, malformed, push):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = ["Acceptance gates are not passed, so this turn cannot end yet (push %d/%d; after %d the turn "
              "ends and waits for the owner)." % (push, PUSH_BUDGET, PUSH_BUDGET),
              "If you are blocked, say so on its own line starting with `needs input:` or `failed:`."]
+    judged = [(path, [held for held in gates if _checker_failed(held[1])]) for path, gates in unmet]
+    broken = [(path, gates) for path, gates in judged if gates]  # the gates the checker could not judge
+    unmet = [(path, [held for held in gates if not _checker_failed(held[1])]) for path, gates in unmet]
+    unmet = [(path, gates) for path, gates in unmet if gates]
     if unmet:
         lines.append("Run each unmet gate's check and update its status, evidence and ranAt in the file; a "
                      "stale gate passed before the last edit, has a ranAt without a time zone, or has a ranAt later than now, and must be "
@@ -703,7 +726,19 @@ def _reason(unmet, malformed, push):
                      "PowerShell `(Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')` (its `date -u` "
                      "prints local time labelled Z, which is stale). Guide: %s. Unmet gates:" % (now, GUIDE))
         lines += ["- %s: %s" % (path, ", ".join("%s (%s)" % held for held in gates)) for path, gates in unmet]
+    if broken:
+        lines.append("The acceptance checker itself failed on these gates (the error class is shown); rerunning "
+                     "the check and restamping cannot clear that, so report it as a bug in the Provost acceptance "
+                     "check with the error class, and say so on a `needs input:` line. Gates it could not judge:")
+        lines += ["- %s: %s" % (path, ", ".join("%s (%s)" % held for held in gates)) for path, gates in broken]
+    unreadable = [(path, problem) for path, problem in malformed if problem.startswith(READ_FAILED)]
+    malformed = [(path, problem) for path, problem in malformed if not problem.startswith(READ_FAILED)]
     if malformed:
         lines.append("Malformed acceptance files; fix each to the schema (%s):" % GUIDE)
         lines += ["- %s: %s" % (path, problem) for path, problem in malformed]
+    if unreadable:
+        lines.append("These files are reported malformed because the acceptance checker itself failed on them (the "
+                     "error class is shown); fixing the JSON cannot clear that, so report it as a bug in the Provost "
+                     "acceptance check with the error class, and say so on a `needs input:` line:")
+        lines += ["- %s: %s" % (path, problem) for path, problem in unreadable]
     return "\n".join(lines)

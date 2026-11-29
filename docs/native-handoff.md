@@ -1218,7 +1218,13 @@ answers at every main-turn end:
   take the rest with it: that gate is reported stale (`could not be judged`), that
   file malformed, and every other gate and file is still judged. A file nested too
   deeply for the JSON parser is malformed (`nested too deeply`), and a `ranAt` that
-  the platform cannot show as local time is named by its ISO text in the reason. It
+  the platform cannot show as local time is named by its ISO text in the reason. A
+  gate stale with `could not be judged, <error class>` and a file malformed with
+  `could not be read (<error class>)` mean the check itself failed, so rerunning or
+  fixing the JSON cannot clear them, and neither can a review gate stale with
+  `<name> could not be digested (<error class>)`: the reason carries a hint of its
+  own, to report the error class as a bug. A transcript line nested too deeply for the JSON parser
+  is skipped like any unreadable line. It
   needs no `provost/config.json` and works with handoff off.
 
 The person-prompt reset runs in `hooks/native-facts`' synchronous `UserPromptSubmit`
@@ -1302,8 +1308,10 @@ named in the reason. Without them it goes stale like a `machine` gate without `r
 as soon as the session has edited anything. A stale review gate needs a re-review of
 the changed files (after fixes, the fix diff) and a fresh `files` and `digest`. A file
 name the system rejects (for example one holding a NUL character) makes the gate stale
-too, and is named in the reason, whichever order the files sort in. When the digest
-cannot be computed for any other reason, the gate does not hold the turn.
+too, and so does any other failure while digesting the files. Each file is tried alone
+for the reason, so every unreadable or rejected file is named (`invalid file name ...`,
+`<path> unreadable`, or `<name> could not be digested (<error class>)`), whichever order
+the files sort in.
 When the review passes, print both from the files it covered:
 
 ```bash

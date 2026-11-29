@@ -396,6 +396,7 @@ and the plugin distribution are archived at tag `archive/tier2-foreman`.
 ### Fixed
 
 - `tools/reviewer-cases.js commits` (#159): a patch-id group whose HEAD-reachable copy is older than `--since` while a side copy is newer is listed once, represented by an in-window copy (HEAD-reachable first, else the oldest), instead of being dropped as a duplicate; `git log -p` is streamed into `git patch-id` instead of being buffered up to 256 MB.
+- Acceptance `Stop` check (#149): every invalid or unreadable file in a gate's `files` is named in the stale reason whatever order the files sort in; any exception while digesting `files` stales the gate and names the file; a gate or file the checker itself could not judge, read or digest gets a hint to report it as a bug instead of the rerun-and-restamp or fix-the-JSON hint; a deeply nested transcript line is skipped like an unreadable one.
 - One bad gate or acceptance file no longer drops every gate's verdict in the Stop check (#139). An exception while judging one gate makes only that gate stale (`could not be judged, <error class>`), and one that reads one file makes only that file malformed; the other files and gates are still judged. A file name the system rejects (for example one holding a NUL) in a review gate's `files` now makes the gate stale with the name in the reason, whatever order the files sort in; before, it could read fresh. A `ranAt` the platform cannot show as local time keeps the gate stale with the ISO text in the reason, and a file nested too deeply is reported malformed on its own.
 - `tools/audit/count_acceptance.js` reads acceptance files that start with a UTF-8 BOM (the Stop gate already decodes `utf-8-sig`) instead of counting them as unparseable, and splits all-pass files that are not closed into `waitingHuman` (a human gate is still pending) and `allDone` (nothing left but `closed`).
 - A review gate whose `files` are written relative, or in another order than `digest`
@@ -441,7 +442,7 @@ and the plugin distribution are archived at tag `archive/tier2-foreman`.
   whose files no longer match, changed by any process (a subagent or Bash too) or
   deleted, holds the turn as stale. A review gate without them goes stale after any
   main-session edit, like a `machine` gate without `ranAt`. A digest that cannot be
-  computed for any other reason does not hold the turn.
+  computed for any other reason holds the turn too (#149).
 - The acceptance `Stop` check and the dispatch reminder no longer treat another
   session's acceptance file as the current session's: two sessions in one working
   directory gated each other, because ownership was decided by file modification time
