@@ -953,6 +953,20 @@ class SettingsTests(InstallCase):
             ("null value", [(None, plain)], "matcher"),
             ("covered only by async and sync entries together",
              [("Edit|Write", plain), ("Bash", asyn)], "sync"),
+            # Regular-expression boundary: one metacharacter makes the whole value a regular expression, which
+            # check does not evaluate, even where it would match everything.
+            ("list with a regular-expression alternative", [("Edit|Write|Bash|.*", plain)], "matcher"),
+            ("match-everything regular expression", [(".*", plain)], "matcher"),
+            ("regular expression beside a full list", [("Edit|Write|Bash|.*", plain), (registered, plain)], None),
+            # Tool names are case sensitive.
+            ("lowercase names", [("edit|write|bash", plain)], "matcher"),
+            ("one lowercase name", [("Edit|Write|bash", plain)], "matcher"),
+            # A value that is only separators lists no name.
+            ("pipe only", [("|", plain)], "matcher"),
+            ("pipe with spaces only", [(" | ", plain)], "matcher"),
+            ("comma only", [(",", plain)], "matcher"),
+            ("separators beside a narrower list", [("|", plain), ("Edit|Write", plain)], "matcher"),
+            ("empty alternatives inside a full list", [("Edit||Write|,Bash", plain)], None),
         )
         for label, groups, kind in cases:
             with self.subTest(label):
@@ -994,6 +1008,33 @@ class SettingsTests(InstallCase):
                 fixed_by_setup = name in install.SYNC_HOOKS
                 self.assertEqual("python install.py setup" in out, fixed_by_setup)
                 self.assertEqual("by hand" in out, not fixed_by_setup)
+
+    def test_problem_lines_are_pinned_literally(self):
+        # Independent of problem(), which builds its expected line from REGISTRATIONS the way install.py does.
+        data = self.set_up()
+        changed = json.loads(json.dumps(data))
+        group = self.entry(changed, "PreCompact", "manual|auto", "native-event")[0]
+        changed["hooks"]["PreCompact"].remove(group)
+        self.entry(changed, "SessionStart", "startup|clear|compact|resume|fork", "native-event")[0]["matcher"] = "x"
+        del self.entry(changed, "Stop", None, "native-event")[1]["async"]
+        self.entry(changed, "Stop", None, "acceptance-gate")[1]["async"] = True
+        self.assert_names(changed,
+                          "SessionStart native-event: matcher (expected startup|clear|compact|resume|fork)",
+                          "PreCompact native-event: missing",
+                          "Stop native-event: sync (expected async)",
+                          "Stop acceptance-gate: sync (expected sync)")
+
+    def test_by_hand_hint_names_only_what_setup_cannot_fix(self):
+        data = self.set_up()
+        post = [m for e, m, n, _ in install.REGISTRATIONS if (e, n) == ("PostToolUse", "native-facts")][0]
+        self.entry(data, "PostToolUse", post, "native-facts")[0]["matcher"] = "MARKERMATCHER"  # setup leaves it
+        self.entry(data, "Stop", None, "acceptance-gate")[1]["async"] = True  # setup replaces it
+        out = self.assert_names(data, self.problem("PostToolUse", "native-facts", "matcher"),
+                                self.problem("Stop", "acceptance-gate", "sync"))
+        self.assertIn("python install.py setup", out)
+        (hint,) = [line for line in out.splitlines() if "by hand" in line]
+        self.assertIn("PostToolUse native-facts", hint)
+        self.assertNotIn("acceptance-gate", hint)
 
     def test_exec_form_of_every_hook_is_ok(self):
         data = self.set_up()
@@ -1043,6 +1084,64 @@ class SettingsTests(InstallCase):
 
 class SetupTests(InstallCase):
     EVENTS = ("SessionStart", "PreCompact", "PostCompact", "PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop")
+
+    def test_shapes_setup_refuses_are_not_pointed_at_setup_by_check(self):
+        cases = {"top-level list": "[1, 2]", "top-level string": '"hooks"', "top-level null": "null",
+                 "hooks list": json.dumps({"env": {"TOKEN": SECRET}, "hooks": []}),
+                 "hooks null": json.dumps({"hooks": None})}
+        for name, text in cases.items():
+            with self.subTest(name):
+                write(self.config / "settings.json", text)
+                code, report = self.check_json()
+                _, out, err = self.run_cli("check")
+                self.assertEqual((code, report["settings"], report["drift"]), (1, "not-registered", True))
+                self.assertNotIn("python install.py setup", out)
+                self.assertIn("by hand", out)
+                self.assertTrue(report.get("shape"), report)
+                self.assertEqual(self.run_cli("setup")[0], 2)  # the claim in the hint: setup refuses it
+        write(self.config / "settings.json", json.dumps({"env": {"TOKEN": SECRET}}))
+        self.assertIsNone(self.check_json()[1].get("shape", "absent"))
+        self.assertIn("python install.py setup", self.run_cli("check")[1])
+
+    def test_deeply_nested_settings_are_refused_like_malformed_json(self):
+        write(self.config / "settings.json", '{"env": {"TOKEN": "' + SECRET + '"')
+        refusal = self.run_setup()[2]
+        write(self.config / "settings.json", "[" * 200000)
+        before = self.snapshot()
+        code, _, err = self.run_setup()
+        self.assertEqual((code, err), (2, refusal))
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_nested_past_the_python_limit_is_refused_like_malformed_json(self):
+        # json.loads can read what the encoder behind indent=2 cannot write back (Python 3.12.1 and later).
+        write(self.config / "settings.json", '{"env": {"TOKEN": "' + SECRET + '"')
+        refusal = self.run_setup()[2]
+        write(self.config / "settings.json", '{"x": ' + "[" * 1500 + "]" * 1500 + "}")
+        before = self.snapshot()
+        code, _, err = self.run_setup()
+        self.assertEqual((code, err), (2, refusal))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_check_does_not_point_at_setup_for_a_file_setup_cannot_rewrite(self):
+        text = '{"x": ' + "[" * 1500 + "]" * 1500 + "}"
+        write(self.config / "settings.json", text)
+        code, report = self.check_json()
+        out = self.run_cli("check")[1]
+        self.assertEqual((code, report["drift"]), (1, True))
+        self.assertNotIn("python install.py setup", out)
+        try:
+            json.loads(text)
+        except RecursionError:  # Python before 3.12.1: loads shares the 1000-frame limit, so the file is unreadable
+            self.assertEqual(report["settings"], "unknown")
+            self.assertIn("could not be read", out)
+        else:  # loads reads it, but the encoder behind setup's indent=2 cannot write it back
+            self.assertEqual(report["settings"], "not-registered")
+            self.assertTrue(report["shape"], report)
+            self.assertIn("by hand", out)
+        self.assertEqual(self.run_cli("setup")[0], 2)
 
     def run_setup(self, *argv):
         code, out, err = self.run_cli("setup", *argv)
