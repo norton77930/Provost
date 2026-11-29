@@ -533,3 +533,12 @@ class TranscriptFallbackTests(FixtureCase):
         handle_event(event, self.config_path)
         data = json.loads((session_dir(self.root, "s1") / "compaction.json").read_text(encoding="utf-8"))
         self.assertIsNotNone(data["cursor"])
+
+
+class NestedLineTests(FixtureCase):  # #165
+    def test_a_line_nested_past_the_recursion_limit_is_skipped_and_later_lines_still_count(self):
+        from provost_runtime.hooks import _scan_lines
+        nested = b"{\"note\": \"Edit\", \"deep\": " + b"[" * 100000 + b"]" * 100000 + b"}"  # RecursionError
+        declaration = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "分類:簡單 / 無風險"}]}}, ensure_ascii=False).encode("utf-8")
+        self.assertEqual(_scan_lines([nested, declaration]), (True, False))

@@ -458,3 +458,15 @@ class DispositionsHookTests(DispositionsCase):
         self.assertEqual(json.loads(self.gate("Stop")), {})  # Python drops the marker, no block
         self.assertEqual(self.markers(), [])
         self.assertEqual(self.gate("Stop"), "")  # no interpreter starts: no output at all
+
+
+class NestedLineTests(DispositionsCase):  # #165
+    def test_a_line_nested_past_the_recursion_limit_is_skipped_and_later_lines_still_count(self):
+        from provost_runtime.dispositions import _scan
+        self.dispatch()
+        with open(self.transcript, "a", encoding="utf-8") as handle:
+            handle.write("[" * 100000 + '"Dispositions"' + "]" * 100000 + "\n")  # json.loads raises RecursionError
+        self.result()
+        reviews, _ = _scan(str(self.transcript), {"toolu_r1"})
+        self.assertTrue(reviews["toolu_r1"]["finished"])
+        self.assertEqual(reviews["toolu_r1"]["important"], 2)

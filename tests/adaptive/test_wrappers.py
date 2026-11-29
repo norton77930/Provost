@@ -75,6 +75,25 @@ class InterpreterCacheTests(FixtureCase):
         self.assertIn("-m provost_runtime.cli status", calls[0])
         self.assertEqual(self.calls(), [])
 
+    def test_cache_folder_matches_python_when_home_and_userprofile_differ(self):
+        # With neither PROVOST_HOME nor an installed layout, the cache sits in ~/.claude/provost, read as
+        # Python's Path.home() reads it: USERPROFILE on Windows, HOME elsewhere (#159, #165).
+        from unittest import mock
+        from provost_runtime.config import config_path
+        env = {"PROVOST_HOME": "", "PROVOST_CONFIG": "", "HOME": str(self.root / "bash-home"),
+               "USERPROFILE": str(self.root / "win-home")}
+        with mock.patch.dict(os.environ, env):
+            cache_file = config_path().parent / "cache" / "python"
+        cached_log = self.root / "cached.log"
+        cached = self.fake_interpreter(self.root / "cached", "python", cached_log)
+        self.fake_interpreter(self.bin, "python3", self.log)
+        cache_file.parent.mkdir(parents=True)
+        cache_file.write_text(cached.as_posix() + "\n", encoding="utf-8")
+        result = self.runtime("status", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls(cached_log)), 1, self.calls(cached_log))
+        self.assertEqual(self.calls(), [])
+
     def test_unusable_cache_falls_back_and_is_rewritten(self):
         self.fake_interpreter(self.bin, "python3", self.log)
         plain = self.root / "plain-file"
