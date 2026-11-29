@@ -25,7 +25,7 @@ case "$_provost_here" in
 esac
 case "$_provost_here" in
     /* | [A-Za-z]:/*) ;;
-    *) _provost_here="${PWD}/${_provost_here}" ;;
+    *) _provost_here="${PWD%/}/${_provost_here}" ;;
 esac
 _provost_here="${_provost_here%/.}"
 if [[ "$_provost_here" == */hooks ]]; then
@@ -76,11 +76,11 @@ if [[ -n "$_provost_here" ]]; then
     done
     _abs="${_pre}${_out}"
     _name="${_abs%/*}" _runtime="${_name%/*}" _prov="${_runtime%/*}"
-    # The provost directory needs a name of its own: not empty, not a bare drive, not a UNC share
-    # root. (The Git Bash spelling /c of a drive root is not rejected: on Linux /c is an ordinary
-    # directory.)
+    # The provost directory needs a name of its own: not empty, not a bare drive, and under a kept
+    # // prefix (_keep) inside the share, not at its root or above it. (The Git Bash spelling /c of a
+    # drive root is not rejected: on Linux /c is an ordinary directory.)
     if [[ "${_abs##*/}" == hooks && "${_runtime##*/}" == runtime && "$_runtime" == */* \
-            && -n "$_prov" && ! "$_prov" =~ ^[A-Za-z]:$ && ( "$_prov" != //* || "${_prov#//}" == */*/* ) ]]; then
+            && -n "$_prov" && ! "$_prov" =~ ^[A-Za-z]:$ && ( _keep -eq 0 || "$_prov" == //*/*/* ) ]]; then
         _provost_installed="$_prov"
     fi
     unset _abs _pre _rest _out _keep _depth _seg _name _runtime _prov

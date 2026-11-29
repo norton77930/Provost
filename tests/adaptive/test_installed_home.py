@@ -1,6 +1,7 @@
 """A runtime installed by `install.py setup --config-dir X` uses X/provost, not ~/.claude/provost (#125)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,8 @@ from unittest import mock
 
 from _support import BASH, REPO
 from provost_runtime import config
+
+HOOKS = ("native-event", "native-facts")
 
 
 def installed_file(provost, name="native-pilot-v1"):
@@ -152,6 +155,8 @@ class InstalledHooksTests(unittest.TestCase):
         self.assertTrue(any((self.provost / "handoffs").rglob("*.json")))
         self.assertHomeUntouched()
 
+    @unittest.skipUnless(shutil.which("python3") or shutil.which("python"),
+                         "only python3 or python is cached; a lone `py -3` is used without a cache file")
     def test_python_cache_goes_under_the_installed_directory(self):
         self.session_start()
         self.assertTrue((self.provost / "cache" / "python").exists())
@@ -197,6 +202,72 @@ class InstalledHooksTests(unittest.TestCase):
         self.assertHomeUntouched()
 
 
+class WorkingDirectoryPrefixTests(unittest.TestCase):
+    """A relative script path is joined to $PWD; a cwd of / or of a UNC share must not mangle the join (#120).
+
+    The scripts are sourced by a bash that is told it is Git Bash (OSTYPE=msys) and that its cwd is `pwd`
+    (the real cwd is a temporary directory holding the same relative layout), so the leading // that only
+    Git Bash keeps is observable on every OS. An EXIT trap prints the variable under test.
+    """
+    WRAPPER = 'OSTYPE=msys; PWD="$1"; trap \'printf "%s" "${!2-}" >&2\' EXIT; source "$3"'
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(prefix="provost-pwd-")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.tmp = Path(tmp.name)
+        cls.home = cls.tmp / "home"
+        cls.home.mkdir()
+        cls.env = {k: v for k, v in os.environ.items() if not k.startswith("PROVOST_")}
+        cls.env.update(HOME=str(cls.home), USERPROFILE=str(cls.home))
+        cls.home_config = str(cls.home).replace("\\", "/") + "/.claude/provost/config.json"
+        cls.layouts = {}
+        for name, parts in (("installed", ("provost", "runtime", "n", "hooks")), ("share", ("hooks",))):
+            directory = cls.tmp.joinpath(*parts)
+            directory.mkdir(parents=True)
+            for script in ("native-event", "native-facts", "_python.sh"):
+                shutil.copyfile(REPO / "hooks" / script, directory / script)
+            cls.layouts[name] = "/".join(parts)
+
+    def variable(self, pwd, script, name):
+        result = subprocess.run([BASH, "-c", self.WRAPPER, "probe", pwd, name, script], input="", text=True,
+                                capture_output=True, encoding="utf-8", env=self.env, timeout=60, cwd=self.tmp)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stderr
+
+    def test_a_cwd_of_the_root_does_not_double_the_slash(self):
+        relative = self.layouts["installed"]  # provost/runtime/n/hooks
+        for hook in HOOKS:
+            with self.subTest(hook):
+                self.assertEqual(self.variable("/", f"{relative}/{hook}", "config_file"), "/provost/config.json")
+        self.assertEqual(self.variable("/", f"{relative}/_python.sh", "_provost_installed"), "/provost")
+
+    def test_a_cwd_that_ends_in_a_slash_does_not_double_it_either(self):
+        relative = self.layouts["installed"]
+        for hook in HOOKS:
+            with self.subTest(hook):
+                self.assertEqual(self.variable("/srv/", f"{relative}/{hook}", "config_file"),
+                                 "/srv/provost/config.json")
+
+    def test_an_installed_directory_at_the_root_of_a_share_is_not_a_provost_directory(self):
+        # cwd //runtime/n (a share), script hooks/<name>: the layout runtime/<name>/hooks would reach above the share
+        # root, where the derived provost directory is / and the config file would be //config.json.
+        relative = self.layouts["share"]
+        for hook in HOOKS:
+            with self.subTest(hook):
+                self.assertEqual(self.variable("//runtime/n", f"{relative}/{hook}", "config_file"), self.home_config)
+        self.assertEqual(self.variable("//runtime/n", f"{relative}/_python.sh", "_provost_installed"), "")
+
+    def test_an_installed_directory_inside_a_share_is_kept(self):
+        relative = self.layouts["installed"]
+        for hook in HOOKS:
+            with self.subTest(hook):
+                self.assertEqual(self.variable("//server/share", f"{relative}/{hook}", "config_file"),
+                                 "//server/share/provost/config.json")
+        self.assertEqual(self.variable("//server/share", f"{relative}/_python.sh", "_provost_installed"),
+                         "//server/share/provost")
+
+
 class SpellingTests(unittest.TestCase):
     """One install for the class: the same script reached through different spellings of its path."""
 
@@ -237,13 +308,26 @@ class SpellingTests(unittest.TestCase):
         self.assertTrue((self.provost / "cache" / "facts" / f"{session}.enabled").exists(), script)
         self.assertHomeUntouched()
 
-    def test_native_event_spellings(self):
+    def run_spelling(self, hook, script, cwd, session):
+        """Run `hook` through the spelling `script` of its path and check it found the installed config."""
+        if hook == "native-event":
+            return self.session_start(script, cwd, session)
+        facts = self.provost / "cache" / "facts"
+        facts.mkdir(parents=True, exist_ok=True)
+        (facts / f"{session}.enabled").touch()
+        event = {"session_id": session, "cwd": str(self.workspace), "hook_event_name": "PostToolUse",
+                 "tool_name": "Edit", "tool_input": {"file_path": "/repo/a.py"}, "tool_response": {}}
+        self.assertEqual(self.run_hook(script, event, cwd), {}, script)
+        self.assertEqual(len((facts / f"{session}.jsonl").read_text(encoding="utf-8").splitlines()), 1, script)
+        self.assertHomeUntouched()
+
+    def test_relative_spellings(self):
         hooks, scripts = self.runtime / "hooks", self.runtime / "scripts"
-        for n, (script, cwd) in enumerate((("native-event", hooks), ("./native-event", hooks),
-                                           ("../hooks/native-event", scripts), ("hooks/native-event", self.runtime),
-                                           ("./../hooks/./native-event", scripts))):
-            with self.subTest(script=script):
-                self.session_start(script, cwd, f"spell-{n}")
+        for hook in HOOKS:
+            for n, (script, cwd) in enumerate(((hook, hooks), (f"./{hook}", hooks), (f"../hooks/{hook}", scripts),
+                                               (f"hooks/{hook}", self.runtime), (f"./../hooks/./{hook}", scripts))):
+                with self.subTest(hook=hook, script=script):
+                    self.run_spelling(hook, script, cwd, f"spell-{hook}-{n}")
 
     def test_interpreter_cache_follows_a_dotdot_spelling(self):
         cache = self.provost / "cache" / "python"
@@ -251,39 +335,36 @@ class SpellingTests(unittest.TestCase):
         self.session_start("../hooks/native-event", self.runtime / "scripts", "spell-cache")
         self.assertTrue(cache.exists())
 
-    def test_native_facts_spellings(self):
-        facts = self.provost / "cache" / "facts"
-        for n, (script, cwd) in enumerate((("./native-facts", self.runtime / "hooks"),
-                                           ("../hooks/native-facts", self.runtime / "scripts"))):
-            with self.subTest(script=script):
-                session = f"facts-{n}"
-                facts.mkdir(parents=True, exist_ok=True)
-                (facts / f"{session}.enabled").touch()
-                event = {"session_id": session, "cwd": str(self.workspace), "hook_event_name": "PostToolUse",
-                         "tool_name": "Edit", "tool_input": {"file_path": "/repo/a.py"}, "tool_response": {}}
-                self.assertEqual(self.run_hook(script, event, cwd), {})
-                self.assertEqual(len((facts / f"{session}.jsonl").read_text(encoding="utf-8").splitlines()), 1)
-                self.assertHomeUntouched()
-
-    def test_dotdot_above_the_root_stays_at_the_root(self):
-        script = self.runtime / "hooks" / "native-event"
-        posix = script.as_posix()
+    def posix_spelling(self, hook):
+        posix = (self.runtime / "hooks" / hook).as_posix()
         if os.name == "nt":
             posix = f"/{posix[0].lower()}{posix[2:]}"  # the Git Bash spelling /c/...
-        self.session_start("/../.." + posix, self.workspace, "above-root")
+        return posix
+
+    def test_dotdot_above_the_root_stays_at_the_root(self):
+        for hook in HOOKS:
+            with self.subTest(hook):
+                self.run_spelling(hook, "/../.." + self.posix_spelling(hook), self.workspace, f"above-root-{hook}")
+
+    @unittest.skipIf(os.name == "nt", "under Git Bash a leading // is a UNC path")
+    def test_a_leading_double_slash_collapses_outside_git_bash(self):
+        for hook in HOOKS:
+            with self.subTest(hook):
+                self.run_spelling(hook, "/" + self.posix_spelling(hook), self.workspace, f"double-slash-{hook}")
 
     @unittest.skipUnless(os.name == "nt", "UNC administrative share")
     def test_unc_spelling_keeps_its_double_slash(self):
-        script = self.runtime / "hooks" / "native-event"
-        drive, rest = os.path.splitdrive(str(script))
+        drive, rest = os.path.splitdrive(str(self.runtime / "hooks"))
         if not drive.endswith(":") or len(drive) != 2:
             self.skipTest("the temporary directory has no drive letter")
         admin = f"//localhost/{drive[0]}$"
         if not os.path.isdir(admin + "/"):
             self.skipTest(f"{admin} is not readable for this user")
-        unc = admin + rest.replace("\\", "/")
-        self.session_start(unc, self.workspace, "unc")
-        self.session_start(unc.replace("/hooks/", "/scripts/../hooks/"), self.workspace, "unc-dotdot")
+        for hook in HOOKS:
+            unc = f"{admin}{rest.replace(chr(92), '/')}/{hook}"
+            with self.subTest(hook):
+                self.run_spelling(hook, unc, self.workspace, f"unc-{hook}")
+                self.run_spelling(hook, unc.replace("/hooks/", "/scripts/../hooks/"), self.workspace, f"unc-dotdot-{hook}")
 
     @unittest.skipUnless(os.name == "nt", "Windows path spellings")
     def test_windows_spellings_of_the_absolute_path(self):
