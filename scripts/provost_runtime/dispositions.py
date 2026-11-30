@@ -2,8 +2,27 @@
 
 Policy §3 asks the main session, after reading a code-reviewer report with Important findings, to write one line
 `Dispositions: I1 fixed; I2 rejected — <reason>; …`. When the main session's turn ends after a finished
-code-reviewer result whose report has Important > 0, and no main-session text after that result holds such a
-line, check() asks for it once, naming the review.
+code-reviewer result whose report has Important > 0 that no such line answers, check() asks for it once, naming
+the review.
+
+A line answers reviews one by one (#174), as tools/dispatch-report.js --reviews reads it (same grammar and rule):
+  Line: an optional list marker (`- `, `* `), optional `**`, `Dispositions`, optional `**`, an optional label in
+    (…) or （…）, `:` or `：`, optional `**`. Every such line of a text block counts. A line is an answer only when
+    it holds an entry: split on `;` or `；`, an entry is `I<n>` (up to two words before it, optionally a role
+    prefix glued to it, `CR-I1`, and a label after it, `I1(x)`) and an outcome word (fixed, rejected, intentional,
+    moot, unproven; a space before it is optional, no label or space is allowed between `Dispositions` and its
+    own label), a range (`I1-I3 fixed`, no prefix or label) or a blanket (`all fixed`, `all Important fixed`,
+    `全部 fixed`). A head with no entry (prose after `Dispositions:`) is no answer.
+  Rule: with k the most times one id occurs on the line (at least 1, a range counting once for each id it
+    expands to), the entries split into k groups, group j holding the j-th occurrence of each id; a blanket joins
+    group 1, and a line of only a blanket is one group. Each group answers the review among
+    those finished before the line, with Important > 0 and not yet answered, for which it records the most
+    findings (distinct ids up to the review's Important count; a blanket records all), the latest on a tie. A
+    review no group chooses stays unanswered, however many lines follow. The turn's last_assistant_message counts
+    as a text after every result, unless the transcript's latest main-session text holds it and lies after every
+    finished review (then that text's lines were read there). Characters are read as the JS does: ASCII digits,
+    word characters and case folding, lines split at \\n (one \\r before it dropped), ids compared as text.
+Only reviews with a marker (not yet decided) take part in the assignment.
 
 State: one marker per review, <config dir>/cache/acceptance/<session>.review-<tool_use_id>, holding the
 dispatch's transcript path as a JSON string (for a person reading the folder; check() reads the Stop's own
@@ -30,9 +49,17 @@ MARKER = ".review-"  # <session>.review-<tool_use_id>; hooks/acceptance-gate glo
 TOOL_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 COUNTS = re.compile(r"Important\s*[:：]?\s*(\d+)")  # the report's counts line (tools/dispatch-report.js reviewInfo)
 IDS = re.compile(r"\bI(\d+)\b")  # older reports only number their findings
-# A Dispositions line: optionally a list item and/or bold, as tools/dispatch-report.js DISP_RE reads it. Outcomes
-# are not parsed here: the line being there is what this check asks for.
-LINE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Dispositions(?:\*\*)?:", re.MULTILINE)
+# A Dispositions line's head and its entries: the same grammar as tools/dispatch-report.js (DISP_RE and the entry
+# regexes there), which must change together with these.
+LABEL = r"(?:[(（][^)）\n]*[)）])?"
+# JS reads ASCII word characters and digits, and case-folds ASCII only: (?a:...) and [0-9] here, not re.ASCII (\s stays Unicode).
+OUTCOME = r"((?ai:fixed|rejected|intentional|moot|unproven))(?![A-Za-z0-9_])"
+WORDS = r"\s*(?:\S+\s+){0,2}?"  # up to two words of text before an entry ("#88 I1 fixed")
+HEAD = re.compile(r"\s*(?:[-*]\s+)?(?:\*\*)?Dispositions(?:\*\*)?" + LABEL + r"[:：](?:\*\*)?")  # no space before a label
+ENTRY = re.compile(WORDS + r"(?:[A-Za-z]+-)?(?ai:i)([0-9]+)(?:\s*" + LABEL[:-1] + r")?\s*" + OUTCOME)  # CR-I1, I1(x)fixed
+RANGE = re.compile(WORDS + r"(?ai:i)([0-9]+)\s*[-–—]\s*(?ai:i?)([0-9]+)\s+" + OUTCOME)  # no role prefix, no label
+BLANKET = re.compile(WORDS + r"(?ai:all|全部|全)\s*(?:(?ai:important)\s+)?" + OUTCOME)
+RANGE_LIMIT = 1000
 DESCRIPTION_LIMIT = 80
 # A background run: its tool_result is a launch notice naming the agent; the report arrives as the agent's
 # SubagentHandback (an agent-message frame) or its task-notification <result>, either as a user line or, when it
@@ -108,13 +135,19 @@ def check(event, config_path):
                 if _overdue(marker):
                     _forget(marker)
             return None
-        reviews, answered_at = scanned
-        if _answers(event.get("last_assistant_message")):  # the turn's last text follows every result
-            answered_at = float("inf")
+        reviews, (last_text, last_at) = scanned
+        message = event.get("last_assistant_message")
+        # The turn's last text follows every result. Its line was already read from the transcript when the
+        # transcript's latest main-session text holds it and lies after every finished review; an older identical
+        # text does not stand for a new message.
+        held = (isinstance(message, str) and isinstance(last_text, str) and message.strip() in last_text
+                and all(review["finished_at"] < last_at for review in reviews.values() if review["finished"]))
+        if not held:
+            _assign(reviews, [(float("inf"), groups) for groups in _answers(message)])
         if exempt:
             for call, marker in pending.items():
                 state = reviews.get(call)
-                if _overdue(marker) and not (state and state["finished"] and _to_ask(state, answered_at)):
+                if _overdue(marker) and not (state and state["finished"] and _to_ask(state)):
                     _forget(marker)
             return None
         asked = []
@@ -129,7 +162,7 @@ def check(event, config_path):
                 continue
             if not _forget(marker):
                 continue
-            if _to_ask(state, answered_at):
+            if _to_ask(state):
                 asked.append(state)
         return _reason(asked) if asked else None
     except Exception:
@@ -152,9 +185,9 @@ def _forget(marker):
         return False
 
 
-def _to_ask(state, answered_at):
-    """A finished review has Important findings and no Dispositions line after its result."""
-    return state["important"] > 0 and answered_at <= state["finished_at"]
+def _to_ask(state):
+    """A finished review has Important findings that no Dispositions line answers."""
+    return state["important"] > 0 and not state["answered"]
 
 
 def _overdue(marker):
@@ -165,13 +198,70 @@ def _overdue(marker):
 
 
 def _answers(text):
-    return isinstance(text, str) and LINE.search(text) is not None
+    """The groups of each answering Dispositions line of a text, in line order: [[group, ...], ...] where a group is
+    (the set of finding ids, as text, one review is answered with, whether a blanket entry joins it)."""
+    found = []
+    # Lines end at \n, with one \r before it dropped (JS split(/\r?\n/)); str.splitlines() would also end them at
+    # \x0b, \x1c-\x1e, \x85, U+2028 and U+2029.
+    for line in re.split(r"\r?\n", text) if isinstance(text, str) else ():
+        head = HEAD.match(line)
+        groups = _groups(line[head.end():]) if head else []
+        if groups:
+            found.append(groups)
+    return found
+
+
+def _groups(entries):
+    """The answer groups of a line's entries (rule R in the module docstring): group j holds the j-th occurrence of
+    each id (a range counts once for each id it expands to); a blanket joins the first group, alone it is one."""
+    groups, counted, blanket = [], {}, False
+    for entry in re.split(r"[;；]", entries):
+        if BLANKET.match(entry):
+            blanket = True
+            continue
+        ranged, single = RANGE.match(entry), ENTRY.match(entry)
+        if ranged:
+            first = int(ranged.group(1))
+            ids = [str(number) for number in range(first, min(int(ranged.group(2)), first + RANGE_LIMIT - 1) + 1)]
+        else:
+            ids = [single.group(1)] if single else []  # the digits as written: "I1" and "I01" are two ids
+        for number in ids:
+            turn = counted[number] = counted.get(number, -1) + 1
+            if turn == len(groups):
+                groups.append(set())
+            groups[turn].add(number)
+    if blanket and not groups:
+        groups.append(set())
+    return [(ids, blanket and turn == 0) for turn, ids in enumerate(groups)]
+
+
+def _assign(reviews, lines):
+    """Mark the reviews the lines answer, in order. lines: (position, [group, ...]) per answering line, position
+    comparable with a review's finished_at. A group answers the unanswered finished review with Important findings
+    before the line for which it records the most findings, the latest (then the later dispatched) on a tie."""
+    for position, groups in lines:
+        for group in groups:
+            open_reviews = [(index, review) for index, review in enumerate(reviews.values())
+                            if review["finished"] and review["finished_at"] < position
+                            and review["important"] > 0 and not review["answered"]]
+            if not open_reviews:
+                break
+            _, best = max(open_reviews, key=lambda item: (_recorded(group, item[1]["important"]),
+                                                          item[1]["finished_at"], item[0]))
+            best["answered"] = True
+
+
+def _recorded(group, important):
+    """How many findings of a review with `important` of them the group records."""
+    ids, blanket = group
+    return important if blanket else sum(1 for number in ids if int(number) <= important)
 
 
 def _scan(transcript, calls):
-    """({tool_use_id: {"description", "finished", "finished_at", "important"}} for the dispatches among calls found
-    in the transcript, the line number of its last main-session Dispositions line or -1); None when the transcript
-    cannot be read."""
+    """({tool_use_id: {"description", "finished", "finished_at", "important", "answered"}} for the dispatches among
+    calls found in the transcript, with the answers of its main-session Dispositions lines applied; the text of its
+    latest main-session assistant text block and its line number, (None, -1) when it has none); None when the
+    transcript cannot be read."""
     from .hooks import resolve_transcript  # hooks imports this module
     path = resolve_transcript(transcript)
     if not isinstance(path, str) or not path:
@@ -181,7 +271,7 @@ def _scan(transcript, calls):
     except OSError:
         return None
     # waiting: background agent id -> its review; reports: agent id -> (line, Important) of a report seen first
-    reviews, answered_at, waiting, reports = {}, -1, {}, {}
+    reviews, lines, last_text, waiting, reports = {}, [], (None, -1), {}, {}
     tokens = [call.encode("ascii") for call in calls] + [b"Dispositions", *SOURCES]
     with handle:
         for number, raw in enumerate(handle):
@@ -208,12 +298,14 @@ def _scan(transcript, calls):
             for block in content:
                 if not isinstance(block, dict):
                     continue
-                if kind == "assistant" and block.get("type") == "text" and _answers(block.get("text")):
-                    answered_at = number
+                if kind == "assistant" and block.get("type") == "text":
+                    if isinstance(block.get("text"), str):
+                        last_text = (block["text"], number)
+                    lines.extend((number, groups) for groups in _answers(block.get("text")))
                 elif kind == "assistant" and block.get("type") == "tool_use" and block.get("id") in calls:
                     tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
                     reviews[block["id"]] = {"description": tool_input.get("description"), "finished": False,
-                                            "finished_at": None, "important": 0}
+                                            "finished_at": None, "important": 0, "answered": False}
                 elif kind == "user" and block.get("type") == "tool_result" and block.get("tool_use_id") in reviews:
                     review, text = reviews[block["tool_use_id"]], _text(block.get("content"))
                     agent = None if block.get("is_error") else _background(text, line.get("toolUseResult"))
@@ -230,7 +322,8 @@ def _scan(transcript, calls):
                     else:
                         review["finished"], review["finished_at"] = True, number
                         review["important"] = 0 if block.get("is_error") else _important(text)
-    return reviews, answered_at
+    _assign(reviews, lines)  # after the scan, when every review's finished_at is known; only a line after it answers
+    return reviews, last_text
 
 
 def _background(text, result):
@@ -350,7 +443,7 @@ def _description(review):
 
 def _reason(asked):
     named = "; ".join('"%s" (%d Important)' % (_description(review), review["important"]) for review in asked)
-    return ("Dispositions: no main-session text after the result of code-reviewer %s %s has a Dispositions line. "
+    return ("Dispositions: no Dispositions line answers code-reviewer %s %s. "
             "Write one line per review naming each Important finding with exactly one outcome: "
             "`Dispositions: I1 fixed; I2 rejected — <reason>; …` (fixed, rejected, intentional, moot or unproven; "
             "every outcome but fixed needs a reason after —). This is asked once per review."

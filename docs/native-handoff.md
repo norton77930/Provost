@@ -1423,10 +1423,46 @@ adds context at dispatch time and never denies, asks or blocks one:
 The same `Stop` registration asks once for policy §3's `Dispositions:` line (#155). When
 the main session's turn ends after a finished `code-reviewer` result whose report has
 Important findings (its `Important: N` counts line, else the distinct `I<n>` ids it
-names) and no main-session text after that result has a line starting with
-`Dispositions:` (optionally behind `- `, `* ` or `**`), it blocks once, naming the review's
+names) that no main-session `Dispositions:` line answers, it blocks once, naming the review's
 description and Important count and the expected line
-`Dispositions: I1 fixed; I2 rejected — <reason>; …`. Outcomes are not parsed.
+`Dispositions: I1 fixed; I2 rejected — <reason>; …`.
+
+- **Which line answers which review (#174).** Each review is decided on its own: a line
+  written for a later review no longer answers an earlier one. `tools/dispatch-report.js
+  --reviews` reads lines with the same grammar and rule.
+  - *Line.* An optional list marker (`- ` or `* `), optional `**`, `Dispositions`, optional
+    `**`, an optional label in `(…)` or `（…）`, `:` or `：`, optional `**`. Every such line of
+    a text block counts; no space is allowed between `Dispositions` (or its closing `**`) and
+    the label, so `Dispositions (x):` is not a line. It is an answer only when it holds at
+    least one entry, range or blanket; a bare head and prose after `Dispositions:`
+    (`- **Dispositions**: you were right`) are not.
+  - *Entries.* Split on `;` or `；`. An entry is an id `I<n>` (up to two words before it,
+    optionally a letters-and-hyphen role prefix glued to it, `CR-I1`, and a label after it,
+    `I1(x)`) and an outcome word (`fixed`, `rejected`, `intentional`, `moot`, `unproven`; any
+    space before it is optional, so `I1fixed` matches, and a word boundary follows it, so
+    `I1 fixedly` does not); or a range (`I1-I3 fixed`; no role prefix, no label); or a blanket
+    (`all fixed`, `all Important fixed`, `全部 fixed`). Outcomes are not otherwise checked.
+  - *Rule.* Let k be the most times one id occurs on the line (at least 1; a range counts once
+    for each id it expands to, so `I1-I2 fixed; I1 moot` is two groups). The entries split
+    into k groups, group j holding the j-th occurrence of each id; a blanket joins group 1
+    (`all fixed; I2 rejected` is one group), and a line of only a blanket is one group. Each
+    group, in order, answers the review, among those that finished before the line, have
+    Important findings and are not yet answered, for which it records the most findings
+    (distinct ids up to that review's Important count; a group with a blanket records all),
+    the latest on a tie. A review no group chooses stays unanswered, so
+    `Dispositions: CR-I1 fixed; AR-I1 fixed` answers two reviews and `Dispositions: I1 fixed`
+    one. Only reviews with a marker take part.
+  - *The turn's last message* (`last_assistant_message`) is a text after every result under
+    the same rule, except when the transcript's latest main-session text holds it and lies
+    after every finished review: its lines were already read there. An older identical text
+    does not stand for a new message.
+  - *Characters* are read as the report's JavaScript reads them: the outcome word ends where
+    an ASCII letter, digit or `_` does not follow (`I1 fixed已修正` answers), ids use ASCII
+    digits only (`I１` does not), case folds for ASCII only, `\s` is the Unicode-aware one
+    (a line indented with U+3000 counts), and lines end at `\n` with one `\r` before it
+    dropped, not at U+2028 or other separators. Ids are compared as written, so
+    `I1 fixed; I01 moot` is one group; a review is credited with the ids up to its Important
+    count by value.
 
 - **State.** The `PreToolUse` (`Agent`) registration writes one marker per main-session
   `code-reviewer` dispatch, `<config dir>/cache/acceptance/<session>.review-<tool_use_id>`
@@ -1462,7 +1498,7 @@ description and Important count and the expected line
   lost, and a kept marker would send every later `Stop` to the interpreter. The limit also
   holds on a `Stop` with running `background_tasks` or a `needs input:` or `failed:` line:
   when a marker is past it, the transcript is read and an overdue review is dropped unless it
-  finished with Important findings and no `Dispositions:` line after it, which the next
+  finished with Important findings that no `Dispositions:` line answers, which the next
   deciding `Stop` still asks for. With an unreadable transcript every marker past the limit is
   dropped unread, the rest kept. `prune` removes
   the markers of sessions that ended first, with the push counters.

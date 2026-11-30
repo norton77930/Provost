@@ -7,6 +7,7 @@ from _support import FixtureCase, REPO
 SESSION = "5d1c-ab12"
 REPORT = ("Review of the lock fix.\n\nCounts: Important 2, Nit 1, Pre-existing 0.\n\n"
           "I1 (Important) the lock is never released on error.\nI2 (Important) the retry loops forever.\n")
+ONE = "Counts: Important 1, Nit 0, Pre-existing 0.\n\nI1 (Important) the lock leaks.\n"
 
 
 class DispositionsCase(FixtureCase):
@@ -91,6 +92,143 @@ class DispositionsStopTests(DispositionsCase):
         self.dispatch()
         self.result()
         self.assertEqual(self.stop(last_assistant_message="Done.\nDispositions: I1 fixed; I2 fixed"), {})
+
+    def reviews(self, *names, report=ONE):
+        """Dispatch a code-reviewer per name (Review <name>), then finish them in order."""
+        for name in names:
+            self.dispatch("toolu_" + name, description="Review " + name)
+        for name in names:
+            self.result("toolu_" + name, report)
+
+    def test_a_line_answers_one_review_and_leaves_an_earlier_one_unanswered(self):  # #174
+        self.reviews("A", "B")
+        self.say("Dispositions: I1 fixed")  # one group: the latest review
+        reason = self.stop()["reason"]
+        self.assertIn('"Review A"', reason)
+        self.assertNotIn("Review B", reason)
+        self.assertEqual(self.markers(), [])
+
+    def test_one_line_with_a_role_prefixed_entry_per_review_answers_both(self):  # #174
+        self.reviews("A", "B")
+        self.say("Dispositions: CR-I1 fixed; AR-I1 fixed")
+        self.assertEqual(self.stop(), {})
+        self.assertEqual(self.markers(), [])
+        self.reviews("C", "D", "E")  # the same line leaves a third review asked
+        self.say("Dispositions: CR-I1 fixed; AR-I1 fixed")
+        reason = self.stop()["reason"]
+        self.assertIn('"Review C"', reason)
+        self.assertNotIn("Review D", reason)
+        self.assertNotIn("Review E", reason)
+
+    def test_a_prose_bullet_with_no_entry_is_no_answer(self):  # #174
+        for number, text in enumerate(("- **Dispositions**: you were right", "Dispositions: I1; I2", "Dispositions: all good",
+                                       "Dispositions: I1 is fine; fixed later")):
+            with self.subTest(text):
+                call = "toolu_p%d" % number
+                self.dispatch(call)
+                self.result(call, ONE)
+                self.say(text)
+                self.assertEqual(self.stop().get("decision"), "block")
+
+    def test_the_line_grammar(self):  # #174
+        lines = ("Dispositions（x）：I1 fixed", "Dispositions(T1177 code): I1 fixed；I2 fixed。", "**Dispositions**：I1 fixed",
+                 "- Dispositions: I1(ChatGPT 登入)fixed; I2（x）rejected — reason", "Dispositions: #88 I1 fixed; I2 moot",
+                 "Dispositions: I1fixed; I2 Unproven — not reproduced", "Dispositions: I1-I2 fixed", "Dispositions: I1–I2 moot",
+                 "Dispositions: all fixed", "Dispositions: all Important fixed", "Dispositions: 全部 fixed",
+                 "Dispositions: CR-I1 fixed; CR-I2 rejected — x", "Notes.\nDispositions: nothing\n* Dispositions: I1 fixed; I2 fixed")
+        for number, text in enumerate(lines):
+            with self.subTest(text):
+                call = "toolu_g%d" % number
+                self.dispatch(call)
+                self.result(call, ONE if number < 2 else REPORT)
+                self.say(text)
+                self.assertEqual(self.stop(), {})
+                self.assertEqual(self.markers(), [])
+
+    def test_ranges_and_blankets_answer_one_review_each(self):  # #174
+        self.reviews("A", "B", report=REPORT)
+        self.say("Dispositions: I1-I2 fixed")
+        self.assertIn('"Review A"', self.stop()["reason"])
+        self.reviews("C", "D", report=REPORT)
+        self.say("Dispositions: all fixed")
+        reason = self.stop()["reason"]
+        self.assertIn('"Review C"', reason)
+        self.assertNotIn("Review D", reason)
+
+    def test_edges_shared_with_the_report(self):  # #174: tools/dispatch-report.js reads the same
+        for name, text, left in (("blanket", "Dispositions: all fixed; I2 rejected — x", "A"),  # joins group 1: one review
+                                 ("range", "Dispositions: I1-I2 fixed; I1 moot", None),  # a range counts for each id: two groups
+                                 ("spaced", "Dispositions (x): I1 fixed", "AB"),
+                                 ("word", "Dispositions: I1 fixedly; I2 fixedly", "AB"),
+                                 ("rangelabel", "Dispositions: CR-I1-I2 fixed; I1(x)-I2 fixed", "AB"),
+                                 ("bare", "Dispositions:", "AB")):
+            with self.subTest(name):
+                self.reviews(name + "A", name + "B", report=REPORT)
+                self.say(text)
+                reason = self.stop().get("reason", "")
+                for letter in "AB":
+                    self.assertEqual('"Review %s%s"' % (name, letter) in reason, letter in (left or ""), reason)
+
+    def test_characters_are_read_as_the_report_reads_them(self):  # #174: JS \b, \d, \s and split(/\r?\n/)
+        for number, (text, answered) in enumerate((("Dispositions: I1 fixed已修正", True),
+                                                   ("Dispositions: I1 fixed_x", False),
+                                                   ("Dispositions: I１ fixed", False),
+                                                   ("　Dispositions: I1 fixed", True),
+                                                   ("-　Dispositions: I1 fixed", True),
+                                                   ("x Dispositions: I1 fixed", False),
+                                                   ("Dispositions: I1 fixed\r\nmore\r\n", True))):
+            with self.subTest(text):
+                call = "toolu_c%d" % number
+                self.dispatch(call)
+                self.result(call, ONE)
+                self.say(text)
+                self.assertEqual(self.stop().get("decision"), None if answered else "block")
+
+    def test_ids_are_compared_as_text(self):  # #174: "I1" and "I01" are two ids, so one group
+        self.reviews("A", "B")
+        self.say("Dispositions: I1 fixed; I01 moot")
+        reason = self.stop()["reason"]
+        self.assertIn('"Review A"', reason)
+        self.assertNotIn("Review B", reason)
+
+    def test_an_older_identical_text_does_not_suppress_a_new_last_message(self):  # #174
+        self.reviews("A", "B")
+        self.say("Dispositions: I1 fixed")  # answers B
+        self.reviews("C")
+        reason = self.stop(last_assistant_message="Dispositions: I1 fixed")["reason"]  # same words, now for C
+        self.assertIn('"Review A"', reason)
+        self.assertNotIn("Review C", reason)
+
+    def test_each_group_takes_the_review_it_records_most_findings_for(self):  # #174
+        self.dispatch("toolu_a", description="Review A")
+        self.dispatch("toolu_b", description="Review B")
+        self.result("toolu_a", REPORT)  # 2 Important
+        self.result("toolu_b", ONE)  # 1 Important, finished later
+        self.say("Dispositions: I1 fixed; I2 fixed")
+        self.assertIn('"Review B"', self.stop()["reason"])  # I2 is above B's count: the group fits A
+
+    def test_a_line_answers_only_reviews_finished_before_it(self):  # #174
+        self.reviews("A")
+        self.say("Dispositions: I1 fixed")
+        self.reviews("B")
+        reason = self.stop()["reason"]
+        self.assertIn('"Review B"', reason)
+        self.assertNotIn("Review A", reason)
+
+    def test_the_last_message_follows_the_same_rule(self):  # #174
+        self.reviews("A", "B")
+        self.assertEqual(self.stop(last_assistant_message="Dispositions: I1 fixed").get("decision"), "block")
+        self.reviews("C", "D")
+        self.assertEqual(self.stop(last_assistant_message="Dispositions: CR-I1 fixed; AR-I1 fixed"), {})
+        self.reviews("E")
+        self.assertEqual(self.stop(last_assistant_message="- **Dispositions**: you were right").get("decision"), "block")
+
+    def test_the_last_message_already_in_the_transcript_is_one_line(self):  # #174
+        self.reviews("A", "B")
+        self.say("Dispositions: I1 fixed")
+        reason = self.stop(last_assistant_message="Dispositions: I1 fixed\n")["reason"]
+        self.assertIn('"Review A"', reason)
+        self.assertNotIn("Review B", reason)
 
     def test_a_line_before_the_result_or_inside_other_text_does_not_count(self):
         self.say("Dispositions: I1 fixed")  # an older review's line
