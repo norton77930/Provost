@@ -5,12 +5,18 @@
 // Read-only, except that --reports <dir> writes report files there.
 // --reviews lists code-reviewer dispatches instead: Important findings (the number after "Important" in the report's
 // counts line, else the distinct I<n> ids) and the "Dispositions: I1 fixed; I2 rejected — why" line main writes after
-// it (outcomes: fixed, rejected, intentional, moot, unproven); per-model precision on stderr. The line may be a list item
-// or bold ("- Dispositions:", "**Dispositions:**"); entries are split on ";" or "；", may carry a prefix ("#88 I1 fixed",
-// "cr I1 fixed"), and may be blanket ("all fixed", "all Important fixed", "全部 fixed") or a range ("I1-I3 fixed"); a
-// blanket covers every Important id of the review the line goes to, explicit entries win. A Dispositions line goes to
-// the finished review of the same session that has Important findings and no line yet and for which the line records the
-// most findings (the latest on a tie), so a line written after a fix and re-review counts for the first review; with no such review, to the latest one. tagged=no marks a report with neither (its important=0 means unknown), and
+// it (outcomes: fixed, rejected, intentional, moot, unproven); per-model precision on stderr. Every line of a text block
+// that starts "Dispositions" counts: optionally a list item or bold ("- Dispositions:", "**Dispositions:**"), optionally
+// a "(label)" or "（label）" after the word, then ":" or "：". Entries are split on ";" or "；", may carry a prefix ("#88 I1
+// fixed", "cr I1 fixed"), a role prefix glued to the id ("CR-I1", "AR-I1") and a label after the id ("I1(ChatGPT 登入)fixed"),
+// and may be blanket ("all fixed", "all Important fixed", "全部 fixed") or a range ("I1-I3 fixed"); a blanket covers every
+// Important id of the review the line goes to, explicit entries win. A line is an answer only with at least one such
+// entry, range or blanket ("- **Dispositions**: you were right" is prose). A line that answers several reviews repeats
+// ids ("CR-I1 fixed; AR-I1 fixed"; "I1 fixed; I2 fixed; 複審 I1 fixed"): its entries are split into groups, group j
+// holding the j-th occurrence of each id (a blanket joins the first group), and each group goes to a review of its own.
+// A group goes to the finished review of the same session that has Important findings and no line yet and for which the
+// group records the most findings (the latest on a tie), so a line written after a fix and re-review counts for the first
+// review; with no such review, to the latest one. tagged=no marks a report with neither (its important=0 means unknown), and
 // precision covers tagged reviews only.
 // A code-reviewer that ran in the background returns only "Async agent launched"; its report is then the message of
 // the subagent's last SubagentHandback call (else its last assistant text). --reviews --reports <dir> saves each report (redacted) as
@@ -151,12 +157,34 @@ async function scanSession(projectDir, file) {
 }
 
 const OUTCOMES = ["fixed", "rejected", "intentional", "moot", "unproven"];
-// A Dispositions line: optionally a list item and/or bold ("- Dispositions:", "**Dispositions:**", "**Dispositions**:").
-const DISP_RE = /^\s*(?:[-*]\s+)?(?:\*\*)?Dispositions(?:\*\*)?:(?:\*\*)?/;
-// Entries: "I1 fixed", with up to two prefix words ("#88 I1 fixed", "cr I1 fixed"); "I1-I3 fixed"; "all [Important] fixed".
-const ENTRY_RE = /^\s*(?:\S+\s+){0,2}?I(\d+)\s+(fixed|rejected|intentional|moot|unproven)\b/i;
-const RANGE_RE = /^\s*(?:\S+\s+){0,2}?I(\d+)\s*[-\u2013\u2014]\s*I?(\d+)\s+(fixed|rejected|intentional|moot|unproven)\b/i;
-const BLANKET_RE = /^\s*(?:\S+\s+){0,2}?(?:all|\u5168\u90e8|\u5168)\s*(?:Important\s+)?(fixed|rejected|intentional|moot|unproven)\b/i;
+// A Dispositions line: optionally a list item and/or bold, an optional "(label)" or "（label）", then ":" or "：":
+// "- Dispositions:", "**Dispositions:**", "**Dispositions**:", "Dispositions（T1177 code）：".
+const DISP_RE = /^\s*(?:[-*]\s+)?(?:\*\*)?Dispositions(?:\*\*)?(?:[(（][^)）]*[)）])?[:：](?:\*\*)?/;
+// Entries: "I1 fixed", with up to two prefix words ("#88 I1 fixed", "cr I1 fixed") and/or a role prefix glued to the id
+// ("CR-I1 fixed"), and a "(label)" or "（label）" after the id ("I1(ChatGPT 登入)fixed"); "I1-I3 fixed"; "all [Important] fixed".
+const ENTRY_RE = /^\s*(?:\S+\s+){0,2}?(?:[A-Za-z]+-)?I(\d+)(?:\s*[(（][^)）]*[)）])?\s*(fixed|rejected|intentional|moot|unproven)\b/i;
+const RANGE_RE = /^\s*(?:\S+\s+){0,2}?I(\d+)\s*[-–—]\s*I?(\d+)\s+(fixed|rejected|intentional|moot|unproven)\b/i;
+const BLANKET_RE = /^\s*(?:\S+\s+){0,2}?(?:all|全部|全)\s*(?:Important\s+)?(fixed|rejected|intentional|moot|unproven)\b/i;
+// The answers of one Dispositions line, as groups: group j holds the j-th occurrence of each id, so "CR-I1 fixed; AR-I1
+// fixed" is two groups, each answering one review. A blanket joins the first group; alone it is a group. A line with no
+// entry, range or blanket is not an answer ("- **Dispositions**: you were right") and gives no group.
+function dispGroups(line) {
+  const items = []; // {ids: [[id, outcome]...]} per entry, in order
+  let blanket = null;
+  for (const e of line.replace(DISP_RE, "").split(/[;；]/)) {
+    let m;
+    if ((m = BLANKET_RE.exec(e))) blanket = m[1].toLowerCase();
+    else if ((m = RANGE_RE.exec(e))) { const ids = []; for (let i = Number(m[1]); i <= Number(m[2]) && i - Number(m[1]) < 1000; i++) ids.push(["I" + i, m[3].toLowerCase()]); items.push(...ids); }
+    else if ((m = ENTRY_RE.exec(e))) items.push(["I" + m[1], m[2].toLowerCase()]);
+  }
+  const seen = {}, groups = [];
+  for (const [id, outcome] of items) {
+    const j = seen[id] = (seen[id] || 0) + 1;
+    (groups[j - 1] = groups[j - 1] || { out: {}, blanket: null }).out[id] = outcome;
+  }
+  if (blanket) { if (groups.length) groups[0].blanket = blanket; else groups.push({ out: {}, blanket }); }
+  return groups;
+}
 const resultText = c => typeof c.content === "string" ? c.content
   : (Array.isArray(c.content) ? c.content.filter(b => b && b.type === "text").map(b => b.text).join("\n") : "");
 
@@ -206,14 +234,20 @@ async function reviewInfo(projectDir, session, row) {
   const counts = /Important\s*[:：]?\s*(\d+)/.exec(reportText);
   return row.info = { subFile, reportText, ids, counts, important: counts ? Number(counts[1]) : ids.size };
 }
+// An id the review has: up to the counts line's number, else an id in the report.
+const hasId = (info, id) => info.counts ? Number(id.slice(1)) <= info.important : info.ids.has(id);
 // A blanket entry ("all fixed") covers every Important id of this review; explicit entries of the line win over it.
+// With Important findings, ids the review does not have are dropped (a line for another review may name more ids).
 const dispOut = (info, l) => {
-  if (!l.blanket) return l.out;
-  const ids = info.counts ? Array.from({ length: info.important }, (_, i) => "I" + (i + 1)) : [...info.ids];
-  return { ...Object.fromEntries(ids.map(id => [id, l.blanket])), ...l.out };
+  let out = l.out;
+  if (l.blanket) {
+    const ids = info.counts ? Array.from({ length: info.important }, (_, i) => "I" + (i + 1)) : [...info.ids];
+    out = { ...Object.fromEntries(ids.map(id => [id, l.blanket])), ...l.out };
+  }
+  return info.important > 0 ? Object.fromEntries(Object.entries(out).filter(([id]) => hasId(info, id))) : out;
 };
-// How many of a Dispositions line's findings the report has: ids up to the counts line's number, else ids in the report.
-const recordedIn = (info, out) => Object.keys(out).filter(id => info.counts ? Number(id.slice(1)) <= info.important : info.ids.has(id)).length;
+// How many of a Dispositions line's findings the report has.
+const recordedIn = (info, out) => Object.keys(out).filter(id => hasId(info, id)).length;
 
 async function scanReviews(projectDir, file) {
   const rows = [], byToolUse = {}, lines = [];
@@ -227,16 +261,8 @@ async function scanReviews(projectDir, file) {
           byToolUse[c.id] = last; rows.push(last);
         } else if (c.type === "text" && (c.text || "").split(/\r?\n/).some(l => DISP_RE.test(l))) {
           // Assigned after the scan: which review a line answers depends on the reports, and on later lines.
-          const out = {};
-          let blanket = null;
-          const line = c.text.split(/\r?\n/).find(l => DISP_RE.test(l));
-          for (const e of line.replace(DISP_RE, "").split(/[;；]/)) {
-            let m;
-            if ((m = BLANKET_RE.exec(e))) blanket = m[1].toLowerCase();
-            else if ((m = RANGE_RE.exec(e))) { for (let i = Number(m[1]); i <= Number(m[2]) && i - Number(m[1]) < 1000; i++) out["I" + i] = m[3].toLowerCase(); }
-            else if ((m = ENTRY_RE.exec(e))) out["I" + m[1]] = m[2].toLowerCase();
-          }
-          lines.push({ out, blanket, last, lastDone: !!last && last.done, finished: rows.filter(r => r.done) });
+          for (const line of c.text.split(/\r?\n/).filter(l => DISP_RE.test(l)))
+            for (const g of dispGroups(line)) lines.push({ ...g, last, lastDone: !!last && last.done, finished: rows.filter(r => r.done) });
         }
       }
     }
