@@ -504,6 +504,7 @@ and the plugin distribution are archived at tag `archive/tier2-foreman`.
   `PROVOST_HANDOFF_HOME` and `PROVOST_HOME` still win; a checkout and an install in
   `~/.claude` behave as before (#125).
 - `hooks/native-event`, `hooks/native-facts` and `hooks/_python.sh` (#120): a relative script path started from `/` no longer builds a `//` path, and a derived provost directory at the root of a kept `//` prefix is not taken as an installed layout; the tests now run the relative, above-root, UNC and `//` cases against both hooks and keep non-ASCII temp paths on the fast path.
+- Dispositions check (#174): the synchronous `Stop` check decides per review whether a Dispositions line answered it, instead of comparing every review against the position of the last line, so a line written for a later review no longer silences an earlier unanswered one. A line answers as many reviews as it names one id, each group going to the unanswered review it records most findings for; a head with no id, range or blanket (a prose bullet) is no answer; lines are read with the same grammar and ASCII character classes as `tools/dispatch-report.js --reviews`. The block reason now says no line answers the review.
 
 ### Removed
 
