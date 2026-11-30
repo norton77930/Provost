@@ -393,6 +393,7 @@ and the plugin distribution are archived at tag `archive/tier2-foreman`.
   now makes one `lstat` per path component instead of `is_symlink()` plus `lstat()`, with
   the same result. On a copy of a store with 31 sessions and 197 cards, one call went from
   5,523 stat calls to 691 and from 272 file reads to 241 (#133).
+- Prompt audit (2026-11-30): `general-purpose` drops "Use only the tools needed for your assigned task", which newer models follow literally by reading and checking less; its ownership and writer-budget limits are unchanged.
 
 ### Fixed
 
