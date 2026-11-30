@@ -402,6 +402,44 @@ class DispatchReportTests(unittest.TestCase):
         ])
         self.assertEqual(rows, [["2", "2", "0", "0", "0", "0", "0"], ["0", "0", "0", "0", "0", "0", "0"]])
 
+    def test_a_full_width_line_with_a_label_counts(self):
+        line = "Dispositions（T1177 code）：I1 fixed；I2 fixed。"
+        self.assertEqual(self.one_review(line, "Counts: Important 2 · Nit 0"), [["2", "2", "0", "0", "0", "0", "0"]])
+
+    def two_reviews(self, line, important_a=1, important_b=1):
+        return self.late_lines([
+            dispatch("r1", "2026-10-20T10:00:00Z", "code-reviewer", "Code review"),
+            result("r1", "2026-10-20T10:05:00Z", "a1", f"Counts: Important {important_a} · Nit 0"),
+            dispatch("r2", "2026-10-20T10:10:00Z", "code-reviewer", "Architecture review"),
+            result("r2", "2026-10-20T10:15:00Z", "a2", f"Counts: Important {important_b} · Nit 0"),
+            say("2026-10-20T10:16:00Z", line),
+        ])
+
+    def test_role_prefixed_ids_on_one_line_answer_both_reviews(self):
+        rows = self.two_reviews("Dispositions: CR-I1 fixed; AR-I1 fixed")
+        self.assertEqual(rows, [["1", "1", "0", "0", "0", "0", "0"], ["1", "1", "0", "0", "0", "0", "0"]])
+
+    def test_labels_after_ids_and_a_repeated_id_credit_each_review(self):
+        rows = self.two_reviews("Dispositions: I1(Alpha login)fixed; I2(Beta)fixed; I3(x)fixed; 複審 I1(y)fixed", 3, 1)
+        self.assertEqual(rows, [["3", "3", "0", "0", "0", "0", "0"], ["1", "1", "0", "0", "0", "0", "0"]])
+
+    def test_a_second_dispositions_line_in_one_text_block_counts(self):
+        rows = self.two_reviews("Dispositions: I1 fixed\nThe next one is for the first review.\nDispositions: I1 rejected — wrong file")
+        self.assertEqual(rows, [["1", "0", "1", "0", "0", "0", "0"], ["1", "1", "0", "0", "0", "0", "0"]])
+
+    def test_a_prose_bullet_is_not_a_dispositions_line(self):
+        rows = self.late_lines([
+            dispatch("r1", "2026-10-20T10:00:00Z", "code-reviewer", "Review"),
+            result("r1", "2026-10-20T10:05:00Z", "a1", "Counts: Important 1 · Nit 0"),
+            say("2026-10-20T10:06:00Z", "- **Dispositions**: you were right, it's done"),
+            say("2026-10-20T10:07:00Z", "Dispositions: I1 fixed"),
+        ])
+        self.assertEqual(rows, [["1", "1", "0", "0", "0", "0", "0"]])
+
+    def test_ids_above_the_reviews_important_count_are_not_counted(self):
+        self.assertEqual(self.one_review("Dispositions: I1 fixed; I2 rejected; I3 fixed", "Counts: Important 2 · Nit 0"),
+                         [["2", "1", "1", "0", "0", "0", "0"]])
+
     def test_config_dir_overrides_the_default_transcripts_root(self):
         config = self.home / "alt-config"
         jl(config / "projects" / PROJECT / f"{SESSION}.jsonl", [
