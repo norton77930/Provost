@@ -393,6 +393,7 @@ and the plugin distribution are archived at tag `archive/tier2-foreman`.
   now makes one `lstat` per path component instead of `is_symlink()` plus `lstat()`, with
   the same result. On a copy of a store with 31 sessions and 197 cards, one call went from
   5,523 stat calls to 691 and from 272 file reads to 241 (#133).
+- Prompt audit for Opus 5.5 and Sonnet 5.5 (2026-11-30): policy §6 keeps a plan of three or more steps with whichever task-list tool the session offers (`TaskCreate` and `TaskUpdate`, or `TodoWrite`) and lists the steps in the reply when it offers none, because some sessions have neither. `general-purpose` drops "Use only the tools needed for your assigned task", which newer models follow literally by reading and checking less; its ownership and writer-budget limits are unchanged.
 
 ### Fixed
 
