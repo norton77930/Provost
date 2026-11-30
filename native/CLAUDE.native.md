@@ -143,7 +143,7 @@ A gate passes only on evidence from the surface it names: an inconclusive run, a
 
 Every commit you create carries a `Verified:` trailer in its trailer block, beside the attribution lines: the evidence kinds that passed for the committed content, in the gate vocabulary (`Verified: machine, review`), or `Verified: none — <reason>` when no check ran on it. An audit counts these trailers, so never name a kind whose check did not run on this content.
 
-Keep the plan visible as a task list: when an approved plan has three or more steps, create every step with the session's task-list tool (`TaskCreate` and `TaskUpdate`, or `TodoWrite`) before starting the first, mark a step in progress before working on it or dispatching its role, and mark it completed once its claims pass. Record added or dropped steps the same way. When the session offers no task-list tool, list the steps in the reply that starts the work. Simple tasks skip this.
+Keep the plan visible as a task list: when an approved plan has three or more steps, create every step with `TaskCreate` before starting the first, set a step `in_progress` with `TaskUpdate` before working on it or dispatching its role, and set it `completed` once its claims pass. Record added or dropped steps the same way. Simple tasks skip this.
 
 ## 7. Spec sources and the hard-tier gate
 
