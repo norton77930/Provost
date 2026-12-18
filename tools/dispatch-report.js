@@ -157,12 +157,21 @@ async function scanSession(projectDir, file) {
 }
 
 const OUTCOMES = ["fixed", "rejected", "intentional", "moot", "unproven"];
-// A Dispositions line: optionally a list item and/or bold, an optional "(label)" or "（label）", then ":" or "：":
-// "- Dispositions:", "**Dispositions:**", "**Dispositions**:", "Dispositions（T1177 code）：".
-const DISP_RE = /^\s*(?:[-*]\s+)?(?:\*\*)?Dispositions(?:\*\*)?(?:[(（][^)）]*[)）])?[:：](?:\*\*)?/;
+// A Dispositions line: a list item or a plain line, optionally bold, an optional "(label)" or "（label）" (one nested
+// level of parentheses, either width), then ":" or "：": "- Dispositions:", "**Dispositions:**", "**Dispositions**:",
+// "Dispositions（T1177 code (x)）：". Two more forms: a list item may name its review before the word, "- Re-review run
+// fix — Dispositions: …" (the name has no backtick, ";" or "；", ends at an en or em dash with whitespace on both sides
+// and the word after it, is tried only when the item does not start with a head, and starts at a non-space so the
+// whitespace after the marker has one way to match), and a line or its head
+// may be in backticks, "`Dispositions: …`" or "`Dispositions:` …", unless it is a list item (a quotation there).
+const HEAD_LABEL = "(?:[(（](?:[^()（）\\n]|[(（][^()（）\\n]*[)）])*[)）])?";
+const HEAD_END = "(?:\\*\\*)?Dispositions(?:\\*\\*)?" + HEAD_LABEL + "[:：](?:\\*\\*)?";
+const DISP_RE = new RegExp("^\\s*(?:(?:[-*]\\s+(?:[^`;；\\s][^`;；]*?\\s[–—]\\s+)??)?" + HEAD_END + "|`" + HEAD_END + "`?)");
 // Entries: "I1 fixed", with up to two prefix words ("#88 I1 fixed", "cr I1 fixed") and/or a role prefix glued to the id
-// ("CR-I1 fixed"), and a "(label)" or "（label）" after the id ("I1(ChatGPT 登入)fixed"); "I1-I3 fixed"; "all [Important] fixed".
-const ENTRY_RE = /^\s*(?:\S+\s+){0,2}?(?:[A-Za-z]+-)?I(\d+)(?:\s*[(（][^)）]*[)）])?\s*(fixed|rejected|intentional|moot|unproven)\b/i;
+// ("CR-I1 fixed", "R2-I1 fixed": a letter, then letters or digits, then "-"; never one that is an id itself, so
+// "I1-I2fixed" is no entry for I2), and a "(label)" or "（label）" after the id ("I1(ChatGPT 登入)fixed"); "I1-I3 fixed";
+// "all [Important] fixed". Entries are split on ";", "；" and a middle dot with whitespace on both sides.
+const ENTRY_RE = /^\s*(?:\S+\s+){0,2}?(?:(?!I\d+-)[A-Za-z][A-Za-z0-9]*-)?I(\d+)(?:\s*[(（][^)）]*[)）])?\s*(fixed|rejected|intentional|moot|unproven)\b/i;
 const RANGE_RE = /^\s*(?:\S+\s+){0,2}?I(\d+)\s*[-–—]\s*I?(\d+)\s+(fixed|rejected|intentional|moot|unproven)\b/i;
 const BLANKET_RE = /^\s*(?:\S+\s+){0,2}?(?:all|全部|全)\s*(?:Important\s+)?(fixed|rejected|intentional|moot|unproven)\b/i;
 // The answers of one Dispositions line, as groups: group j holds the j-th occurrence of each id, so "CR-I1 fixed; AR-I1
@@ -171,7 +180,7 @@ const BLANKET_RE = /^\s*(?:\S+\s+){0,2}?(?:all|全部|全)\s*(?:Important\s+)?(f
 function dispGroups(line) {
   const items = []; // {ids: [[id, outcome]...]} per entry, in order
   let blanket = null;
-  for (const e of line.replace(DISP_RE, "").split(/[;；]/)) {
+  for (const e of line.replace(DISP_RE, "").split(/[;；]|\s·\s/)) {
     let m;
     if ((m = BLANKET_RE.exec(e))) blanket = m[1].toLowerCase();
     else if ((m = RANGE_RE.exec(e))) { const ids = []; for (let i = Number(m[1]); i <= Number(m[2]) && i - Number(m[1]) < 1000; i++) ids.push(["I" + i, m[3].toLowerCase()]); items.push(...ids); }

@@ -138,7 +138,12 @@ class DispositionsStopTests(DispositionsCase):
                  "- Dispositions: I1(ChatGPT 登入)fixed; I2（x）rejected — reason", "Dispositions: #88 I1 fixed; I2 moot",
                  "Dispositions: I1fixed; I2 Unproven — not reproduced", "Dispositions: I1-I2 fixed", "Dispositions: I1–I2 moot",
                  "Dispositions: all fixed", "Dispositions: all Important fixed", "Dispositions: 全部 fixed",
-                 "Dispositions: CR-I1 fixed; CR-I2 rejected — x", "Notes.\nDispositions: nothing\n* Dispositions: I1 fixed; I2 fixed")
+                 "Dispositions: CR-I1 fixed; CR-I2 rejected — x", "Notes.\nDispositions: nothing\n* Dispositions: I1 fixed; I2 fixed",
+                 "Dispositions: R2-I1 fixed; R2-I2 rejected — x", "- Re-review run fix — Dispositions: I1 fixed",
+                 "* **Re-review** – **Dispositions:** I1 fixed; I2 fixed", "  - 複審 (code) — Dispositions（x）: I1 fixed",
+                 "Dispositions（Re-review fix diff (code)）: I1 fixed（note）; I2 fixed", "Dispositions(a (b)): I1 fixed",
+                 "`Dispositions: I1 fixed; I2 fixed`", "`Dispositions:` code-review I1 fixed;architecture I1 fixed。",
+                 "  `**Dispositions:**` I1 fixed", "Dispositions: round 2 I1 fixed; I2 fixed · round 3 I1 fixed")
         for number, text in enumerate(lines):
             with self.subTest(text):
                 call = "toolu_g%d" % number
@@ -147,6 +152,32 @@ class DispositionsStopTests(DispositionsCase):
                 self.say(text)
                 self.assertEqual(self.stop(), {})
                 self.assertEqual(self.markers(), [])
+
+    def test_the_newer_line_forms_split_into_the_same_groups(self):  # #174: three reviews, one finding each
+        for name, text, groups in (("digits", "Dispositions: R2-I1 fixed; AR2-I1 fixed", 2),
+                                   ("item", "- Re-review run fix — Dispositions: I1 fixed", 1),
+                                   ("parens", "Dispositions（Re-review (code)）: I1 fixed（x）; CR-I1 fixed", 2),
+                                   ("head", "`Dispositions:` code-review I1 fixed;architecture I1 fixed。", 2),
+                                   ("line", "`Dispositions: I1 fixed; I2 fixed`", 1),
+                                   ("dots", "Dispositions: round 2 I1 fixed; I2 fixed · round 3 I1 fixed · round 4 I1 fixed", 3)):
+            with self.subTest(name):
+                self.reviews(name + "A", name + "B", name + "C")
+                self.say(text)
+                reason = self.stop().get("reason", "")
+                for position, letter in enumerate("ABC"):
+                    self.assertEqual('"Review %s%s"' % (name, letter) in reason, position < 3 - groups, reason)
+
+    def test_a_list_item_is_read_from_its_first_head(self):  # #174: a review name is tried only without one
+        for number, text in enumerate(("- Dispositions: I1 rejected — Dispositions: is the word the hook reads",
+                                       "* **Dispositions:** I1 rejected — Dispositions: is the word the hook reads",
+                                       "- Dispositions for round 2 — Dispositions: I1 fixed",  # the word, but no head
+                                       "- round 2 — menu fix — Dispositions: I1 fixed")):
+            with self.subTest(text):
+                call = "toolu_h%d" % number
+                self.dispatch(call)
+                self.result(call, ONE)
+                self.say(text)
+                self.assertEqual(self.stop(), {})
 
     def test_ranges_and_blankets_answer_one_review_each(self):  # #174
         self.reviews("A", "B", report=REPORT)
@@ -164,7 +195,26 @@ class DispositionsStopTests(DispositionsCase):
                                  ("spaced", "Dispositions (x): I1 fixed", "AB"),
                                  ("word", "Dispositions: I1 fixedly; I2 fixedly", "AB"),
                                  ("rangelabel", "Dispositions: CR-I1-I2 fixed; I1(x)-I2 fixed", "AB"),
-                                 ("bare", "Dispositions:", "AB")):
+                                 ("bare", "Dispositions:", "AB"),
+                                 ("idprefix", "Dispositions: I1-I2fixed", "AB"),  # a role prefix never looks like an id
+                                 ("idprefix2", "Dispositions: I12-I1 fixed", "AB"),
+                                 ("widedigit", "Dispositions: R２-I1 fixed", "AB"),
+                                 ("quoted", "- `Dispositions: I1 fixed`", "AB"),  # a list item holds a quotation
+                                 ("quotedhead", "* `Dispositions:` I1 fixed", "AB"),
+                                 ("sentence", "I1 is done, Dispositions: I1 fixed", "AB"),
+                                 ("itemsentence", "* 複審 0 個 Important。Dispositions: I1 fixed", "AB"),
+                                 ("table", "| a | Dispositions: I1 fixed |", "AB"),
+                                 ("heading", "**Dispositions**:", "AB"),
+                                 ("namenoitem", "Re-review run fix — Dispositions: I1 fixed", "AB"),
+                                 ("namehyphen", "- Re-review run fix - Dispositions: I1 fixed", "AB"),
+                                 ("namenospace", "- Re-review run fix—Dispositions: I1 fixed", "AB"),
+                                 ("namebacktick", "- `fix` — Dispositions: I1 fixed", "AB"),
+                                 ("namesemicolon", "- fix; run — Dispositions: I1 fixed", "AB"),
+                                 ("namewide", "- fix；run — Dispositions: I1 fixed", "AB"),
+                                 ("nameempty", "- — Dispositions: I1 fixed", "AB"),
+                                 ("deepparens", "Dispositions(a (b (c))): I1 fixed", "AB"),
+                                 ("dotglued", "Dispositions: I1 fixed·I1 fixed", "A"),  # one entry: one group
+                                 ("dotsplit", "Dispositions: I1 fixed · I1 fixed", "")):  # two groups
             with self.subTest(name):
                 self.reviews(name + "A", name + "B", report=REPORT)
                 self.say(text)
@@ -179,7 +229,11 @@ class DispositionsStopTests(DispositionsCase):
                                                    ("　Dispositions: I1 fixed", True),
                                                    ("-　Dispositions: I1 fixed", True),
                                                    ("x Dispositions: I1 fixed", False),
-                                                   ("Dispositions: I1 fixed\r\nmore\r\n", True))):
+                                                   ("Dispositions: I1 fixed\r\nmore\r\n", True),
+                                                   ("- " + "ab " * 3000 + "— Dispositions: I1 fixed", True),
+                                                   ("- 😀 fix\u3000—\u3000Dispositions: I1 fixed", True),
+                                                   ("- " + "a" * 5000 + "— Dispositions: I1 fixed", False),
+                                                   ("- a — \u3000 `Dispositions: I1 fixed`", False))):
             with self.subTest(text):
                 call = "toolu_c%d" % number
                 self.dispatch(call)
