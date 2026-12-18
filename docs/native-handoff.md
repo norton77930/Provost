@@ -1451,7 +1451,10 @@ description and Important count and the expected line
     (distinct ids up to that review's Important count; a group with a blanket records all),
     the latest on a tie. A review no group chooses stays unanswered, so
     `Dispositions: CR-I1 fixed; AR-I1 fixed` answers two reviews and `Dispositions: I1 fixed`
-    one. Only reviews with a marker take part.
+    one. Every main-session `code-reviewer` dispatch in the transcript takes part, with or
+    without a marker, so a line stays with the review it answered at every later `Stop`; the
+    markers only choose which reviews may be asked, kept or dropped. A copy of a transcript
+    line (same `uuid`) is not read twice.
   - *The turn's last message* (`last_assistant_message`) is a text after every result under
     the same rule, except when the transcript's latest main-session text holds it and lies
     after every finished review: its lines were already read there. An older identical text
@@ -1491,15 +1494,22 @@ description and Important count and the expected line
   frame quoted inside another frame's report is part of that report. Sidechain lines are
   never read.
 - **Waits.** A review still running (no result yet, or a background run whose report has
-  not arrived) keeps its marker, and so do a subagent's `Stop`, running
-  `background_tasks` and a `needs input:` or `failed:` line, as for the gates. A review
-  still unfinished at a `Stop` more than 4 hours after its dispatch (the marker's mtime) is
-  dropped with no block: background reviews take up to about an hour, so its result was
-  lost, and a kept marker would send every later `Stop` to the interpreter. The limit also
-  holds on a `Stop` with running `background_tasks` or a `needs input:` or `failed:` line:
-  when a marker is past it, the transcript is read and an overdue review is dropped unless it
-  finished with Important findings that no `Dispositions:` line answers, which the next
-  deciding `Stop` still asks for. With an unreadable transcript every marker past the limit is
+  not arrived) keeps its marker. A subagent's `Stop`, running `background_tasks` and a
+  `needs input:` or `failed:` line ask nothing and keep the markers, as for the gates, with
+  one difference: when every running entry has `"type": "shell"` or `"monitor"`, only a
+  review within 1 hour of its dispatch (the marker's mtime) waits, and the `Stop` decides
+  the others. When it asks one of them, it asks every finished review with no answer, also
+  one within the hour: a line answering only the older could tie with the newer and go to it,
+  which would then never be asked. A reproduce run or a test suite ends within the hour; a dev server or an
+  artifact watcher runs for the whole session and would otherwise exempt every `Stop`. A
+  subagent, an entry of another or no type, or a non-empty `background_tasks` that is not a list
+  exempts the whole `Stop`. A review still unfinished at a `Stop` more than 4 hours after its
+  dispatch is dropped with no block: background reviews take up to about an hour, so its
+  result was lost, and a kept marker would send every later `Stop` to the interpreter. The
+  limit also holds on a `Stop` exempted by `background_tasks` or a `needs input:` or
+  `failed:` line: when a marker is past it, the transcript is read and an overdue review is
+  dropped unless it finished with Important findings that no `Dispositions:` line answers,
+  which the next deciding `Stop` still asks for. With an unreadable transcript every marker past the limit is
   dropped unread, the rest kept. `prune` removes
   the markers of sessions that ended first, with the push counters.
 - **Transcripts.** Compaction and resume append to the same transcript, so the review is

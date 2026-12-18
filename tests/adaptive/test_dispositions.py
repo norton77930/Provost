@@ -8,6 +8,9 @@ SESSION = "5d1c-ab12"
 REPORT = ("Review of the lock fix.\n\nCounts: Important 2, Nit 1, Pre-existing 0.\n\n"
           "I1 (Important) the lock is never released on error.\nI2 (Important) the retry loops forever.\n")
 ONE = "Counts: Important 1, Nit 0, Pre-existing 0.\n\nI1 (Important) the lock leaks.\n"
+SHELL = {"id": "b1", "type": "shell", "status": "running", "description": "dev server", "command": "npm run dev"}
+MONITOR = {"id": "m1", "type": "monitor", "status": "running", "description": "artifact comments"}
+SUBAGENT = {"id": "a1", "type": "subagent", "status": "running", "description": "Implement the fix"}
 
 
 class DispositionsCase(FixtureCase):
@@ -515,6 +518,111 @@ class DispositionsStopTests(DispositionsCase):
                 self.assertEqual(self.stop(last_assistant_message="needs input: which outcome?"), {})
                 self.assertEqual(self.markers(), [])
 
+    def test_an_answered_review_keeps_its_line_after_its_marker_is_gone(self):  # #174
+        self.reviews("A", "B", "C")
+        self.say("Dispositions: I1 fixed")  # answers C
+        for name in "ABC":
+            self.age("toolu_" + name, 5)
+        held = [SESSION + ".review-toolu_A", SESSION + ".review-toolu_B"]
+        for number in range(3):  # C's marker goes at the first Stop; its line must not pass on to B, then A
+            with self.subTest(number):
+                self.assertEqual(self.stop(background_tasks=[SUBAGENT]), {})
+                self.assertEqual(self.markers(), held)
+        reason = self.stop()["reason"]
+        self.assertIn('"Review A"', reason)
+        self.assertIn('"Review B"', reason)
+        self.assertNotIn("Review C", reason)
+
+    def test_a_line_for_a_review_asked_earlier_does_not_answer_a_later_one(self):  # #174
+        self.dispatch("toolu_a", description="Review A")
+        self.result("toolu_a", REPORT)  # 2 Important
+        self.assertEqual(self.stop().get("decision"), "block")  # asked: its marker is gone
+        self.reviews("B")  # 1 Important
+        self.say("Dispositions: I1 fixed; I2 fixed")  # the late answer to A
+        reason = self.stop()["reason"]
+        self.assertIn('"Review B"', reason)
+        self.assertNotIn("Review A", reason)
+
+    def test_a_copied_transcript_line_answers_no_second_review(self):  # #174: a resume that writes lines again
+        self.reviews("A", "B")
+        line = {"type": "assistant", "uuid": "u-1", "isSidechain": False,
+                "message": {"content": [{"type": "text", "text": "Dispositions: I1 fixed"}]}}
+        self.append(line, line)
+        reason = self.stop()["reason"]
+        self.assertIn('"Review A"', reason)
+        self.assertNotIn("Review B", reason)
+
+    def test_a_repeated_last_message_is_new_after_a_review_without_a_marker(self):  # #174
+        # The same words said again after B finished are a new line, before the transcript holds them as after it.
+        self.reviews("A", "C")
+        self.say("Dispositions: I1 fixed")  # answers C
+        self.reviews("B", report="Counts: Important 0")
+        for name in "ABC":
+            self.age("toolu_" + name, 5)
+        self.assertEqual(self.stop(background_tasks=[SUBAGENT]), {})
+        self.assertEqual(self.markers(), [SESSION + ".review-toolu_A"])
+        self.assertEqual(self.stop(last_assistant_message="Dispositions: I1 fixed"), {})
+
+    def test_a_running_shell_or_monitor_defers_the_ask_for_an_hour(self):  # #174
+        for number, tasks in enumerate(([SHELL], [MONITOR], [SHELL, MONITOR])):
+            with self.subTest(number):
+                old, new, waits = ("toolu_%s%d" % (name, number) for name in ("old", "new", "waits"))
+                self.dispatch(old, description="Review old")
+                self.dispatch(new, description="Review new")
+                self.dispatch(waits, description="Review running")
+                self.result(old)
+                self.result(new)
+                held = sorted(SESSION + ".review-" + call for call in (old, new, waits))
+                self.age(old, 0.9)
+                self.assertEqual(self.stop(background_tasks=tasks), {})
+                self.assertEqual(self.markers(), held)
+                self.age(old, 0.2)
+                self.age(waits, 2)
+                reason = self.stop(background_tasks=tasks).get("reason", "")
+                self.assertIn('"Review old"', reason)
+                # Within its hour, but asked too: an "I1 fixed" answering only the old one would go to it on the tie.
+                self.assertIn('"Review new"', reason)
+                self.assertNotIn("Review running", reason)
+                self.assertEqual(self.markers(), [SESSION + ".review-" + waits])
+                self.assertEqual(self.stop(background_tasks=tasks), {})  # asked once
+                (self.cache / (SESSION + ".review-" + waits)).unlink()
+
+    def test_a_review_within_the_hour_waits_when_the_older_one_is_answered(self):  # #174
+        self.dispatch("toolu_old", description="Review old")
+        self.result("toolu_old")
+        self.say("Dispositions: I1 fixed; I2 fixed")
+        self.age("toolu_old", 1.1)
+        self.dispatch("toolu_new", description="Review new")
+        self.result("toolu_new")
+        self.assertEqual(self.stop(background_tasks=[SHELL]), {})
+        self.assertEqual(self.markers(), [SESSION + ".review-toolu_new"])
+        self.assertIn('"Review new"', self.stop()["reason"])
+
+    def test_other_background_work_or_a_blocker_exempts_past_the_hour(self):  # #174
+        self.dispatch()
+        self.result()
+        self.age("toolu_r1", 3)
+        for extra in ({"background_tasks": [SUBAGENT]}, {"background_tasks": [SHELL, SUBAGENT]},
+                      {"background_tasks": [{**SHELL, "type": "workflow"}]}, {"background_tasks": [{"id": "b1"}]},
+                      {"background_tasks": [{**SHELL, "type": ["shell"]}]}, {"background_tasks": ["shell"]},
+                      {"background_tasks": {"type": "shell"}}, {"background_tasks": "shell"},
+                      {"background_tasks": [SHELL], "last_assistant_message": "needs input: which outcome for I2?"}):
+            with self.subTest(extra):
+                self.assertEqual(self.stop(**extra), {})
+                self.assertEqual(self.markers(), [SESSION + ".review-toolu_r1"])
+        self.assertEqual(self.stop(background_tasks=[SHELL]).get("decision"), "block")
+
+    def test_the_transcript_is_read_only_when_a_limit_has_passed(self):  # #174
+        from unittest import mock
+        self.dispatch()
+        self.result()
+        for tasks, hours, reads in (([SHELL], 0, 0), ([SUBAGENT], 2, 0), ([SHELL], 0, 1)):  # 0 h, then 2 h old
+            with self.subTest((tasks[0]["type"], hours)):
+                self.age("toolu_r1", hours)
+                with mock.patch("provost_runtime.dispositions._scan", return_value=None) as scan:
+                    self.assertEqual(self.stop(background_tasks=tasks), {})
+                self.assertEqual(scan.call_count, reads)
+
     def test_a_background_review_that_failed_is_no_block(self):
         self.dispatch()
         self.result(agent="a2")
@@ -647,6 +755,6 @@ class NestedLineTests(DispositionsCase):  # #165
         with open(self.transcript, "a", encoding="utf-8") as handle:
             handle.write("[" * 100000 + '"Dispositions"' + "]" * 100000 + "\n")  # json.loads raises RecursionError
         self.result()
-        reviews, _ = _scan(str(self.transcript), {"toolu_r1"})
+        reviews, _ = _scan(str(self.transcript))
         self.assertTrue(reviews["toolu_r1"]["finished"])
         self.assertEqual(reviews["toolu_r1"]["important"], 2)
