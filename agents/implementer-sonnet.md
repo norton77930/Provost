@@ -1,6 +1,6 @@
 ---
 name: implementer-sonnet
-description: Implements one approved, bounded brief whose method is settled and whose acceptance is clear, using focused TDD on Sonnet at high effort. Not for concurrency, lifecycle/consistency, changes to how security logic behaves, or a known defect whose root cause is still open — those go to implementer at effort high.
+description: Implements one approved, bounded brief whose method is settled and whose acceptance is clear, using focused TDD on Sonnet at high effort. Not for concurrency, lifecycle/consistency, changes to how security logic behaves, or a known defect whose root cause is not confirmed — main narrows it first, then those go to implementer at effort high.
 model: sonnet
 effort: high
 tools: Read, Glob, Grep, Write, Edit, Bash
