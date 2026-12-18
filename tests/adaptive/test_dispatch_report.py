@@ -392,6 +392,59 @@ class DispatchReportTests(unittest.TestCase):
             with self.subTest(dash=dash):
                 self.assertEqual(self.one_review(f"Dispositions: I1{dash}I2 fixed; I3 moot"), [["3", "2", "0", "0", "1", "0", "0"]])
 
+    def test_a_role_prefix_may_carry_digits_but_never_looks_like_an_id(self):  # #174
+        self.assertEqual(self.one_review("Dispositions: R2-I1 fixed; R2-I2 rejected; AR2-I3 moot"), [["3", "1", "1", "0", "1", "0", "0"]])
+        for line in ("Dispositions: I1-I2fixed", "Dispositions: CR-I1-I2 fixed", "Dispositions: I1(x)-I2 fixed", "Dispositions: R２-I1 fixed"):
+            with self.subTest(line=line):
+                self.assertEqual(self.one_review(line), [["3", "0", "0", "0", "0", "0", "3"]])
+        self.assertEqual(self.one_review("Dispositions: I1-I2 fixed"), [["3", "2", "0", "0", "0", "0", "1"]])
+
+    def test_a_list_item_may_name_its_review_before_the_word(self):  # #174
+        for line in ("- Re-review run fix — Dispositions: I1 fixed; I2 fixed; I3 fixed", "* **Re-review** – **Dispositions:** I1 fixed; I2 fixed; I3 fixed",
+                     "- 😀 fix\u3000—\u3000Dispositions: I1 fixed; I2 fixed; I3 fixed", "- " + "ab " * 3000 + "— Dispositions: I1 fixed; I2 fixed; I3 fixed"):
+            with self.subTest(line=line[:40]):
+                self.assertEqual(self.one_review(line), [["3", "3", "0", "0", "0", "0", "0"]])
+        for line in ("Re-review run fix — Dispositions: I1 fixed", "- Re-review run fix - Dispositions: I1 fixed", "- fix—Dispositions: I1 fixed",
+                     "- `fix` — Dispositions: I1 fixed", "- fix; run — Dispositions: I1 fixed", "- — Dispositions: I1 fixed",
+                     "- " + "a" * 5000 + "— Dispositions: I1 fixed", "* 複審 0 個 Important。Dispositions: I1 fixed", "I1 is done, Dispositions: I1 fixed"):
+            with self.subTest(line=line[:40]):
+                self.assertEqual(self.one_review(line), [["3", "0", "0", "0", "0", "0", "3"]])
+
+    def test_a_list_item_is_read_from_its_first_head(self):  # #174: a review name is tried only without one
+        self.assertEqual(self.one_review("- Dispositions: I1 rejected — Dispositions: is the word; I2 fixed; I3 fixed"), [["3", "2", "1", "0", "0", "0", "0"]])
+        for line in ("- round 2 — menu fix — Dispositions: I1 fixed; I2 fixed; I3 fixed", "- Dispositions for round 2 — Dispositions: I1 fixed; I2 fixed; I3 fixed"):
+            with self.subTest(line=line):
+                self.assertEqual(self.one_review(line), [["3", "3", "0", "0", "0", "0", "0"]])
+
+    def test_a_head_label_may_nest_one_level_of_parentheses(self):  # #174
+        for line in ("Dispositions（Re-review fix diff (code)）: I1 fixed（note）; I2 fixed", "Dispositions(a (b)): I1 fixed; I2 fixed",
+                     "Dispositions(a （b）): I1 fixed; I2 fixed"):
+            with self.subTest(line=line):
+                self.assertEqual(self.one_review(line, "Counts: Important 2 · Nit 0"), [["2", "2", "0", "0", "0", "0", "0"]])
+        self.assertEqual(self.one_review("Dispositions(a (b (c))): I1 fixed", "Counts: Important 2 · Nit 0"), [["2", "0", "0", "0", "0", "0", "2"]])
+
+    def test_backticks_around_a_line_or_its_head_are_read_unless_it_is_a_list_item(self):  # #174
+        for line in ("`Dispositions: I1 fixed; I2 fixed`", "`Dispositions:` code-review I1 fixed; I2 fixed。", "  `**Dispositions:**` I1 fixed; I2 fixed"):
+            with self.subTest(line=line):
+                self.assertEqual(self.one_review(line, "Counts: Important 2 · Nit 0"), [["2", "2", "0", "0", "0", "0", "0"]])
+        for line in ("- `Dispositions: I1 fixed; I2 fixed`", "* `Dispositions:` I1 fixed; I2 fixed"):
+            with self.subTest(line=line):
+                self.assertEqual(self.one_review(line, "Counts: Important 2 · Nit 0"), [["2", "0", "0", "0", "0", "0", "2"]])
+
+    def test_a_spaced_middle_dot_separates_entries_like_a_semicolon(self):  # #174
+        line = "Dispositions: round 2 I1 fixed; I2 fixed; I3 intentional — reason · round 3 I1 fixed; I2 fixed · round 4 I1 fixed"
+        rows = self.late_lines([
+            dispatch("r1", "2026-10-20T10:00:00Z", "code-reviewer", "Review A"),
+            result("r1", "2026-10-20T10:05:00Z", "a1", "Counts: Important 3 · Nit 0"),
+            dispatch("r2", "2026-10-20T10:10:00Z", "code-reviewer", "Review B"),
+            result("r2", "2026-10-20T10:15:00Z", "a2", "Counts: Important 2 · Nit 0"),
+            dispatch("r3", "2026-10-20T10:20:00Z", "code-reviewer", "Review C"),
+            result("r3", "2026-10-20T10:25:00Z", "a3", "Counts: Important 1 · Nit 0"),
+            say("2026-10-20T10:26:00Z", line),
+        ])
+        self.assertEqual(rows, [["3", "2", "0", "1", "0", "0", "0"], ["2", "2", "0", "0", "0", "0", "0"], ["1", "1", "0", "0", "0", "0", "0"]])
+        self.assertEqual(self.one_review("Dispositions: I1 fixed·I2 fixed; I3 moot"), [["3", "1", "0", "0", "1", "0", "1"]])
+
     def test_a_blanket_line_goes_to_the_review_with_findings(self):
         rows = self.late_lines([
             dispatch("r1", "2026-10-20T10:00:00Z", "code-reviewer", "Review"),

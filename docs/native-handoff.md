@@ -1431,16 +1431,30 @@ description and Important count and the expected line
   written for a later review no longer answers an earlier one. `tools/dispatch-report.js
   --reviews` reads lines with the same grammar and rule.
   - *Line.* An optional list marker (`- ` or `* `), optional `**`, `Dispositions`, optional
-    `**`, an optional label in `(…)` or `（…）`, `:` or `：`, optional `**`. Every such line of
-    a text block counts; no space is allowed between `Dispositions` (or its closing `**`) and
-    the label, so `Dispositions (x):` is not a line. It is an answer only when it holds at
-    least one entry, range or blanket; a bare head and prose after `Dispositions:`
-    (`- **Dispositions**: you were right`) are not.
-  - *Entries.* Split on `;` or `；`. An entry is an id `I<n>` (up to two words before it,
-    optionally a letters-and-hyphen role prefix glued to it, `CR-I1`, and a label after it,
-    `I1(x)`) and an outcome word (`fixed`, `rejected`, `intentional`, `moot`, `unproven`; any
-    space before it is optional, so `I1fixed` matches, and a word boundary follows it, so
-    `I1 fixedly` does not); or a range (`I1-I3 fixed`; no role prefix, no label); or a blanket
+    `**`, an optional label in `(…)` or `（…）`, `:` or `：`, optional `**`. The label may
+    hold one nested level of parentheses, either width
+    (`Dispositions（Re-review fix diff (code)）:`). Every such line of a text block counts; no
+    space is allowed between `Dispositions` (or its closing `**`) and the label, so
+    `Dispositions (x):` is not a line. Two more forms are read. A list item may name its
+    review before the word, `- Re-review run fix — Dispositions: I1 fixed`, when an en or em
+    dash with whitespace on both sides ends the name; the name has no backtick, `;` or `；`
+    and no length limit, and is looked for only when the item does not start with a head
+    (`- Dispositions: I1 moot — Dispositions: …` is read from its first head, and
+    `- Dispositions for round 2 — Dispositions: I1 fixed` has a name). A name with no such
+    dash, or any text before `Dispositions` in a line that is not a list item
+    (`I1 is done, Dispositions: I1 fixed`), makes it no line. A line that is not a list item may be wrapped in backticks, `` `Dispositions: I1 fixed` ``,
+    or have only its head in them, `` `Dispositions:` code-review I1 fixed``; in a list item
+    ``- `Dispositions: I1 fixed` `` is a quotation and is not read. A line is an answer only
+    when it holds at least one entry, range or blanket; a bare head and prose after
+    `Dispositions:` (`- **Dispositions**: you were right`) are not.
+  - *Entries.* Split on `;`, `；` or a middle dot `·` with whitespace on both sides
+    (`round 2 I1 fixed; I2 fixed · round 3 I1 fixed` is two groups), wherever they stand: one
+    inside a label or a reason splits it too. An entry is an id
+    `I<n>` (up to two words before it, optionally a role prefix glued to it, `CR-I1` or
+    `R2-I1`: a letter, then letters or digits, then `-`, and not itself an id, so
+    `I1-I2fixed` stays unread; and a label after it, `I1(x)`) and an outcome word (`fixed`,
+    `rejected`, `intentional`, `moot`, `unproven`; any space before it is optional, so
+    `I1fixed` matches, and a word boundary follows it, so `I1 fixedly` does not); or a range (`I1-I3 fixed`; no role prefix, no label); or a blanket
     (`all fixed`, `all Important fixed`, `全部 fixed`). Outcomes are not otherwise checked.
   - *Rule.* Let k be the most times one id occurs on the line (at least 1; a range counts once
     for each id it expands to, so `I1-I2 fixed; I1 moot` is two groups). The entries split

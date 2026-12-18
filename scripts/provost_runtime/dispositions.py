@@ -7,12 +7,16 @@ the review.
 
 A line answers reviews one by one (#174), as tools/dispatch-report.js --reviews reads it (same grammar and rule):
   Line: an optional list marker (`- `, `* `), optional `**`, `Dispositions`, optional `**`, an optional label in
-    (…) or （…）, `:` or `：`, optional `**`. Every such line of a text block counts. A line is an answer only when
-    it holds an entry: split on `;` or `；`, an entry is `I<n>` (up to two words before it, optionally a role
-    prefix glued to it, `CR-I1`, and a label after it, `I1(x)`) and an outcome word (fixed, rejected, intentional,
-    moot, unproven; a space before it is optional, no label or space is allowed between `Dispositions` and its
-    own label), a range (`I1-I3 fixed`, no prefix or label) or a blanket (`all fixed`, `all Important fixed`,
-    `全部 fixed`). A head with no entry (prose after `Dispositions:`) is no answer.
+    (…) or （…）(one nested level of parentheses allowed), `:` or `：`, optional `**`. A list item may name its review
+    before the word (`- Re-review run fix — Dispositions:`): a name with no backtick, `;` or `；`, ended by an en or em
+    dash with whitespace on both sides. A line that is not a list item may be in backticks, or only its head
+    (`` `Dispositions:` ``); in a list item they make a quotation, which is not read. Every such line of a text block
+    counts. A line is an answer only when it holds an entry: split on `;`, `；` or a middle dot with whitespace on
+    both sides, an entry is `I<n>` (up to two words before it, optionally a role prefix glued to it, `CR-I1` or
+    `R2-I1`, never one that is an id itself, and a label after it, `I1(x)`) and an outcome word (fixed, rejected,
+    intentional, moot, unproven; a space before it is optional, no label or space is allowed between `Dispositions`
+    and its own label), a range (`I1-I3 fixed`, no prefix or label) or a blanket (`all fixed`, `all Important
+    fixed`, `全部 fixed`). A head with no entry (prose after `Dispositions:`) is no answer.
   Rule: with k the most times one id occurs on the line (at least 1, a range counting once for each id it
     expands to), the entries split into k groups, group j holding the j-th occurrence of each id; a blanket joins
     group 1, and a line of only a blanket is one group. Each group answers the review among
@@ -56,14 +60,24 @@ COUNTS = re.compile(r"Important\s*[:：]?\s*(\d+)")  # the report's counts line 
 IDS = re.compile(r"\bI(\d+)\b")  # older reports only number their findings
 # A Dispositions line's head and its entries: the same grammar as tools/dispatch-report.js (DISP_RE and the entry
 # regexes there), which must change together with these.
-LABEL = r"(?:[(（][^)）\n]*[)）])?"
+ENTRY_LABEL = r"(?:[(（][^)）\n]*[)）])"  # after an id: "(…)" or "（…）", no nesting
+HEAD_LABEL = r"(?:[(（](?:[^()（）\n]|[(（][^()（）\n]*[)）])*[)）])?"  # in the head: one nested level, either width
 # JS reads ASCII word characters and digits, and case-folds ASCII only: (?a:...) and [0-9] here, not re.ASCII (\s stays Unicode).
 OUTCOME = r"((?ai:fixed|rejected|intentional|moot|unproven))(?![A-Za-z0-9_])"
 WORDS = r"\s*(?:\S+\s+){0,2}?"  # up to two words of text before an entry ("#88 I1 fixed")
-HEAD = re.compile(r"\s*(?:[-*]\s+)?(?:\*\*)?Dispositions(?:\*\*)?" + LABEL + r"[:：](?:\*\*)?")  # no space before a label
-ENTRY = re.compile(WORDS + r"(?:[A-Za-z]+-)?(?ai:i)([0-9]+)(?:\s*" + LABEL[:-1] + r")?\s*" + OUTCOME)  # CR-I1, I1(x)fixed
+# A role prefix is a letter, then letters or digits, then "-" ("CR-I1", "R2-I1"); never one that is an id itself
+# ("I1-I2fixed" is no entry for I2). The head's two forms: a plain or list-item line, where a list item may name its
+# review before the word ("- Re-review run fix — Dispositions:"; the name has no backtick, ";" or "；", ends at an en or
+# em dash with whitespace on both sides and the word after it, is tried only when the item does not start with a head,
+# and starts at a non-space so the whitespace after the marker has one way to match), and a line or head in backticks, which a list item never is (there it is a quotation).
+PREFIX = r"(?:(?!(?ai:i)[0-9]+-)[A-Za-z][A-Za-z0-9]*-)?"
+NAME = r"[^`;；\s][^`;；]*?\s[–—]\s+"
+HEAD_END = r"(?:\*\*)?Dispositions(?:\*\*)?" + HEAD_LABEL + r"[:：](?:\*\*)?"  # no space before a label
+HEAD = re.compile(r"\s*(?:(?:[-*]\s+(?:" + NAME + r")??)?" + HEAD_END + r"|`" + HEAD_END + r"`?)")
+ENTRY = re.compile(WORDS + PREFIX + r"(?ai:i)([0-9]+)(?:\s*" + ENTRY_LABEL + r")?\s*" + OUTCOME)  # CR-I1, I1(x)fixed
 RANGE = re.compile(WORDS + r"(?ai:i)([0-9]+)\s*[-–—]\s*(?ai:i?)([0-9]+)\s+" + OUTCOME)  # no role prefix, no label
 BLANKET = re.compile(WORDS + r"(?ai:all|全部|全)\s*(?:(?ai:important)\s+)?" + OUTCOME)
+SEPARATOR = re.compile(r"[;；]|\s·\s")  # a middle dot separates entries only with whitespace on both sides
 RANGE_LIMIT = 1000
 DESCRIPTION_LIMIT = 80
 # A background run: its tool_result is a launch notice naming the agent; the report arrives as the agent's
@@ -236,7 +250,7 @@ def _groups(entries):
     """The answer groups of a line's entries (rule R in the module docstring): group j holds the j-th occurrence of
     each id (a range counts once for each id it expands to); a blanket joins the first group, alone it is one."""
     groups, counted, blanket = [], {}, False
-    for entry in re.split(r"[;；]", entries):
+    for entry in SEPARATOR.split(entries):
         if BLANKET.match(entry):
             blanket = True
             continue
