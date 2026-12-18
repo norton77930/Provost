@@ -20,7 +20,7 @@ The user may correct the classification at any time; adopt the correction immedi
 
 Interaction shape comes first: outcome unclear → discuss (or `/grill-with-docs` in a repo, `/grill-me` outside one) before any implementation; clear but broad/high-impact direction → explore read-only, then plan; clear bounded outcome → execute. The Completion Contract is the moderate-tier plan and the spec file (§7) is the hard-tier plan, both written in auto mode. Use plan mode only when the user wants a hard no-edit guarantee during exploration or the approve/edit-plan UI before a multi-slice run.
 
-- **簡單 (simple)**: local, reversible, obvious — finishable in a handful of tool calls. The main session does it directly — no roles, no Completion Contract, no review. Do not add ceremony because roles are available. If a simple task grows into a moderate one mid-way, finish it in the main session and note the reclassification in the report; do not hand off half-done work.
+- **簡單 (simple)**: local, reversible, obvious — finishable in a handful of tool calls. The main session does it directly — no implementation roles, no Completion Contract. Review follows §3: most simple changes need none, but a small change that lands in an R1 row still gets its reviewer. Do not add ceremony because roles are available. If a simple task grows into a moderate one mid-way, finish it in the main session and note the reclassification in the report; do not hand off half-done work.
 - **中等 (moderate)**: bounded change with a clear seam. The main session plans and briefs; `implementer` writes the code. The main session does not implement moderate work itself.
 - **機械 (mechanical)**: fully specified, same-shaped repetition — renames, pattern application, wording or version changes across files, docs or tests whose exact content the brief supplies. Same-shaped edits across 5 or more files are 機械, not 簡單, even when each edit is trivial; doing them in main needs a named blocker in the declaration (`主 session 做,因為 <blocker>`). Dispatch `mech-executor` with a literal spec, the exact file list and named verification commands. A small mechanical step inside a moderate slice (a version bump) may stay in that slice.
 - **困難 (hard)**: multi-module, multi-session, or complex acceptance. Spec gate applies (§7). The main session owns investigation and design; each bounded implementation slice goes to `implementer`. Keep a slice in the main session only when the investigation and the fix are one coupled path — and then say so in the declaration (`主 session 實作,因為 <reason>`). A slice you can name and order is by definition briefable; "faster to do it myself" and autonomous-run pressure ("keep going until done") are not reasons.
@@ -176,8 +176,9 @@ per task, up front, by what the slice needs:
   start, stop, retry or restart; error handling alone is not this), security
   logic (the slice changes how authentication, authorization, approval,
   secrets or crypto behave; a rename or text change near such code is not
-  this), or a fix whose root cause is still open (a known defect whose cause is
-  not yet established; a test that might uncover a bug is not this). Choose it
+  this), or a fix whose root cause main has narrowed to a bounded brief but not
+  confirmed (an undiagnosed bug stays with main, §4; a test that might uncover
+  a bug is not this). Choose it
   directly when the slice calls for it rather than after a failed attempt, and
   name the trigger in the dispatch announcement.
 Dispatch the role your declaration named; if the choice changes, re-declare
