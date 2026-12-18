@@ -22,7 +22,9 @@ A line answers reviews one by one (#174), as tools/dispatch-report.js --reviews 
     as a text after every result, unless the transcript's latest main-session text holds it and lies after every
     finished review (then that text's lines were read there). Characters are read as the JS does: ASCII digits,
     word characters and case folding, lines split at \\n (one \\r before it dropped), ids compared as text.
-Only reviews with a marker (not yet decided) take part in the assignment.
+Every main-session code-reviewer dispatch of the transcript takes part in the assignment, so a line stays with the
+review it answered at every later Stop; the markers only choose which reviews may be asked, kept or dropped. A copy of
+a transcript line (same uuid) is not read twice.
 
 State: one marker per review, <config dir>/cache/acceptance/<session>.review-<tool_use_id>, holding the
 dispatch's transcript path as a JSON string (for a person reading the folder; check() reads the Stop's own
@@ -32,9 +34,12 @@ failed, or gone from the transcript). One file per review means two dispatches i
 shared file, and only this synchronous hook touches these files. hooks/acceptance-gate starts Python on a Stop
 only while such a marker exists, so a session without a pending review keeps its bash-only fast path. A review
 still unfinished at a Stop more than WAIT_LIMIT after its dispatch is dropped with no block, so a lost result
-cannot send every later Stop to Python; a Stop that asks nothing (background tasks, a blocker line) still applies that
-limit, keeping only an overdue review whose findings are still to be asked, and an unreadable transcript drops every
-marker past it; `prune` removes markers a session left behind.
+cannot send every later Stop to Python; a Stop that asks nothing (a running subagent or other background work, a blocker
+line) still applies that limit, keeping only an overdue review whose findings are still to be asked, and an unreadable
+transcript drops every marker past it; `prune` removes markers a session left behind. When the only background work is
+shells and monitors (background_tasks entries of those types), a Stop asks nothing about a review within DEFER_LIMIT of
+its dispatch and decides the others, so a dev server does not keep a session from ever being asked; once it asks one,
+it asks every finished one.
 Any error ends the turn with no decision: a broken check must never trap a session.
 """
 import json
@@ -79,12 +84,17 @@ POINTER = re.compile(r'^[ \t]*This agent(?:\'s report was delivered to you as a 
                      r"\(its SubagentHandback call\)|"
                      r" has not reported yet:[^\n]* will deliver its report through SubagentHandback)", re.MULTILINE)
 POINTER_WINDOW = 600
-# Report sources the transcript prefilter passes on, besides the dispatches' own ids: a hand-back can be written
-# before or after its Agent tool_result, so the agent id is not known in time to filter on it.
-SOURCES = (b"[Subagent hand-back]", b"<task-notification>")
+# What the transcript prefilter passes on, besides the ids of dispatches awaiting their tool_result: a dispatch (the
+# role as a JSON string; a mention inside a text has escaped quotes), a Dispositions line, and the report sources (a
+# hand-back can be written before or after its Agent tool_result, so the agent id is not known in time to filter on it).
+TOKENS = (b'"%s"' % ROLE.encode("ascii"), b"Dispositions", b"[Subagent hand-back]", b"<task-notification>")
 # An unfinished review is dropped at a Stop this long after its dispatch (the marker's mtime): background reviews
 # take up to about an hour, and a dropped marker only loses one reminder.
 WAIT_LIMIT = 4 * 3600
+# Running shells and monitors defer an ask only this long after the review's dispatch (the marker's mtime): a
+# reproduce run or a test suite ends within it, a dev server does not.
+DEFER_LIMIT = 3600
+DEFERRING = ("shell", "monitor")  # the background_tasks types with that limit; any other work exempts the Stop
 
 
 def note(event, config_path):
@@ -123,16 +133,19 @@ def check(event, config_path):
                 pending[call] = marker
         if not pending:
             return None
-        # A legitimate pause, as for the acceptance gates: nothing is asked, so the next Stop asks. The wait limit
-        # still holds there: the transcript is read only when a review is overdue, to drop it unless it still has
-        # findings to ask about.
-        exempt = event.get("background_tasks") or _blocker(event.get("last_assistant_message"))
-        if exempt and not any(_overdue(marker) for marker in pending.values()):
+        # A legitimate pause: nothing is asked, so a later Stop asks. It holds for every review, or, when only shells
+        # and monitors run, for those within DEFER_LIMIT. The wait limit still holds there: the transcript is read
+        # only when a marker is past the limit that applies, to ask, or to drop an overdue review unless it still
+        # has findings to ask about.
+        tasks = event.get("background_tasks")
+        exempt = bool(tasks and not _deferring(tasks) or _blocker(event.get("last_assistant_message")))
+        if (exempt or tasks) and not any(_past(marker, WAIT_LIMIT if exempt else DEFER_LIMIT)
+                                         for marker in pending.values()):
             return None
-        scanned = _scan(event.get("transcript_path"), set(pending))
+        scanned = _scan(event.get("transcript_path"))
         if scanned is None:  # nothing can be decided: only the wait limit applies
             for marker in pending.values():
-                if _overdue(marker):
+                if _past(marker, WAIT_LIMIT):
                     _forget(marker)
             return None
         reviews, (last_text, last_at) = scanned
@@ -144,20 +157,22 @@ def check(event, config_path):
                 and all(review["finished_at"] < last_at for review in reviews.values() if review["finished"]))
         if not held:
             _assign(reviews, [(float("inf"), groups) for groups in _answers(message)])
-        if exempt:
-            for call, marker in pending.items():
-                state = reviews.get(call)
-                if _overdue(marker) and not (state and state["finished"] and _to_ask(state)):
-                    _forget(marker)
-            return None
+        # A Stop that asks a review past DEFER_LIMIT asks the finished ones within it too: the line that answers the ask
+        # could tie with a review kept for later and go to it, which would then never be asked.
+        defer = tasks and not any(_past(marker, DEFER_LIMIT) and reviews[call]["finished"] and _to_ask(reviews[call])
+                                  for call, marker in pending.items() if call in reviews)
         asked = []
         for call, marker in sorted(pending.items()):
             state = reviews.get(call)
+            if exempt or defer and not _past(marker, DEFER_LIMIT):
+                if _past(marker, WAIT_LIMIT) and not (state and state["finished"] and _to_ask(state)):
+                    _forget(marker)
+                continue
             if state is None:  # not in this transcript (/clear started a new one): nothing to ask
                 _forget(marker)
                 continue
             if not state["finished"]:  # still running: the Stop after its report decides, unless it overran
-                if _overdue(marker):
+                if _past(marker, WAIT_LIMIT):
                     _forget(marker)
                 continue
             if not _forget(marker):
@@ -190,9 +205,15 @@ def _to_ask(state):
     return state["important"] > 0 and not state["answered"]
 
 
-def _overdue(marker):
+def _deferring(tasks):
+    """The running background work is only shells and monitors."""
+    return isinstance(tasks, list) and all(isinstance(task, dict) and task.get("type") in DEFERRING for task in tasks)
+
+
+def _past(marker, limit):
+    """The review was dispatched more than limit seconds ago."""
     try:
-        return time.time() - marker.stat().st_mtime > WAIT_LIMIT
+        return time.time() - marker.stat().st_mtime > limit
     except OSError:
         return False
 
@@ -257,10 +278,10 @@ def _recorded(group, important):
     return important if blanket else sum(1 for number in ids if int(number) <= important)
 
 
-def _scan(transcript, calls):
-    """({tool_use_id: {"description", "finished", "finished_at", "important", "answered"}} for the dispatches among
-    calls found in the transcript, with the answers of its main-session Dispositions lines applied; the text of its
-    latest main-session assistant text block and its line number, (None, -1) when it has none); None when the
+def _scan(transcript):
+    """({tool_use_id: {"description", "finished", "finished_at", "important", "answered"}} for every main-session
+    code-reviewer dispatch in the transcript, with the answers of its main-session Dispositions lines applied; the text
+    of its latest main-session assistant text block and its line number, (None, -1) when it has none); None when the
     transcript cannot be read."""
     from .hooks import resolve_transcript  # hooks imports this module
     path = resolve_transcript(transcript)
@@ -272,10 +293,12 @@ def _scan(transcript, calls):
         return None
     # waiting: background agent id -> its review; reports: agent id -> (line, Important) of a report seen first
     reviews, lines, last_text, waiting, reports = {}, [], (None, -1), {}, {}
-    tokens = [call.encode("ascii") for call in calls] + [b"Dispositions", *SOURCES]
+    # results: the id, as bytes, of each dispatch whose tool_result is still to come (it follows its tool_use), so the
+    # prefilter stays cheap however many reviews the transcript holds.
+    results, seen = set(), set()
     with handle:
         for number, raw in enumerate(handle):
-            if not any(token in raw for token in tokens):
+            if not any(token in raw for token in TOKENS) and not any(call in raw for call in results):
                 continue
             try:
                 line = json.loads(raw)
@@ -283,6 +306,11 @@ def _scan(transcript, calls):
                 continue
             if not isinstance(line, dict) or line.get("isSidechain"):
                 continue
+            uuid = line.get("uuid")
+            if isinstance(uuid, str):
+                if uuid in seen:  # a second copy of the line (a resume): its Dispositions line answers no second review
+                    continue
+                seen.add(uuid)
             kind = line.get("type")
             if kind == "attachment":  # delivered mid-turn: a queued prompt, no message key
                 attachment = line.get("attachment")
@@ -302,12 +330,13 @@ def _scan(transcript, calls):
                     if isinstance(block.get("text"), str):
                         last_text = (block["text"], number)
                     lines.extend((number, groups) for groups in _answers(block.get("text")))
-                elif kind == "assistant" and block.get("type") == "tool_use" and block.get("id") in calls:
-                    tool_input = block.get("input") if isinstance(block.get("input"), dict) else {}
-                    reviews[block["id"]] = {"description": tool_input.get("description"), "finished": False,
+                elif kind == "assistant" and block.get("type") == "tool_use" and _dispatch(block):
+                    reviews[block["id"]] = {"description": block["input"].get("description"), "finished": False,
                                             "finished_at": None, "important": 0, "answered": False}
+                    results.add(block["id"].encode("ascii"))
                 elif kind == "user" and block.get("type") == "tool_result" and block.get("tool_use_id") in reviews:
                     review, text = reviews[block["tool_use_id"]], _text(block.get("content"))
+                    results.discard(block["tool_use_id"].encode("ascii"))
                     agent = None if block.get("is_error") else _background(text, line.get("toolUseResult"))
                     carried = None if block.get("is_error") else _carried(line.get("toolUseResult"))
                     if agent and carried is not None:  # a foreground pointer result holding the report itself
@@ -324,6 +353,14 @@ def _scan(transcript, calls):
                         review["important"] = 0 if block.get("is_error") else _important(text)
     _assign(reviews, lines)  # after the scan, when every review's finished_at is known; only a line after it answers
     return reviews, last_text
+
+
+def _dispatch(block):
+    """A tool_use block is a code-reviewer dispatch, as note() marks one."""
+    call, tool_input = block.get("id"), block.get("input")
+    return (block.get("name") in ("Agent", "Task") and isinstance(tool_input, dict)
+            and tool_input.get("subagent_type") == ROLE
+            and isinstance(call, str) and TOOL_ID.fullmatch(call) is not None)
 
 
 def _background(text, result):
