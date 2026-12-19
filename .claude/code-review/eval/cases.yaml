@@ -1,0 +1,43 @@
+cases:
+  - name: pr-156
+    base: 62022d83c5cfb4213b06ad5f9842fcab71f3936f
+    head: 4c29398a20465fcd66ef7841045129d73c807986
+    expected_findings:
+      - file: tools/reviewer-cases.js
+        line: 228
+        severity: important
+        summary: "The \"fixed later\" check blames only the commit's own sha, while commits are collected with git log --all, so a copy of the same commit on another branch is listed as a clean case although the main-line copy was fixed later."
+        failure_scenario: "Commit A on main is fixed by a later commit. Its cherry-picked copy A2 on a side branch has another sha, no blamed line matches it, and A2 is listed as a clean case."
+    source: fixed in PR 158
+  - name: pr-74
+    base: 342e317123558dc165927680eddc8ac7db5af756
+    head: 70e7404b763767af78ff284a1160ddeea99da1e1
+    expected_findings:
+      - file: tools/dispatch-report.js
+        line: 151
+        severity: important
+        summary: "Finding ids are read only from the dispatch's direct tool_result. For a code-reviewer that runs in the background that text only says the agent was launched, so its Important findings are counted as 0."
+        failure_scenario: "A background review reports I1 and I2. The tool_result holds only \"Async agent launched\", and the --reviews row shows important 0."
+    source: fixed in PR 83
+  - name: pr-157
+    base: 4c29398a20465fcd66ef7841045129d73c807986
+    head: a0d87adbb831be4eebe754f87a016c1780ca51c9
+    expected_findings:
+      - file: scripts/provost_runtime/dispositions.py
+        line: 116
+        severity: important
+        summary: "One answered_at position is shared by all reviews, so any later Dispositions line counts as the answer to every earlier review, and an unanswered review is dropped without asking."
+        failure_scenario: "Reviews A and B each report 2 Important findings. One line \"Dispositions: I1 fixed; I2 fixed\" is written for B, and the Stop check lets the turn end without asking about A."
+    source: "issue 174, fixed in PR 178"
+  - name: pr-144
+    base: 189b29d4c8f575226c6bbcaacecfb9f4f07b00ca
+    head: 24aa8a99571c7534dcce0c7b62d434b612de1422
+    expected_findings: []
+  - name: pr-140
+    base: fbf070a795ec65b7e27fa9c73ffb546f6d70c8dc
+    head: dbe7400265e1243df6e66d727d01db8e02d085c6
+    expected_findings: []
+  - name: pr-134
+    base: bbb9e9182526337299115aac154db9b10f0b2d96
+    head: a0580f11721dff2e0d6766ef04e08c26d37e7062
+    expected_findings: []

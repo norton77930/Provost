@@ -1,5 +1,6 @@
 // Tests for tools/test-map.js. Run: node --test tools/tests/
 // Every fixture is a fresh temp repo copy of the layout the tool scans; the real repo is never read.
+require("./_git-env.js");
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs"), path = require("path"), os = require("os");

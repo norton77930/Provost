@@ -1,5 +1,6 @@
 // Tests for tools/audit/count_verified.js. Run: node --test tools/tests/
 // Every fixture is a fresh temp git repo; the real repositories are never read or written.
+require("./_git-env.js");
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs"), path = require("path"), os = require("os");
@@ -174,3 +175,31 @@ test("no repo gives exit 2 with a usage line; a non-repo gives exit 1", () => {
     assert.ok(bad.stderr.length > 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Local times without a zone, as git reads a date-only cutoff.
+test("a date-only --since / --until covers the whole local day, whatever the time of the run", () => withRepo((repo) => {
+  commit(repo, `first second\n\nVerified: machine\n${AGENT}\n`, "2026-11-18T00:00:01");
+  commit(repo, `last second\n\nVerified: live\n${AGENT}\n`, "2026-11-18T23:59:58");
+  const subjects = (...a) => json(...a, "--list", repo).commits.map(c => c.subject).sort();
+  assert.deepStrictEqual(subjects("--since", "2026-11-18"), ["first second", "last second"]);
+  assert.deepStrictEqual(subjects("--until", "2026-11-18"), ["first second", "last second"]);
+  assert.deepStrictEqual(subjects("--since", "2026-11-19"), []);
+  assert.deepStrictEqual(subjects("--until", "2026-11-17"), []);
+}));
+
+test("an inherited GIT_DIR does not redirect the tool to another repository", () => withRepo((repo) => withRepo((other) => {
+  commit(repo, `wanted\n\nVerified: machine\n${AGENT}\n`);
+  commit(other, `decoy\n\nVerified: live\n${AGENT}\n`);
+  const r = spawnSync(process.execPath, [TOOL, "--json", "--list", repo],
+    { encoding: "utf8", env: { ...process.env, GIT_DIR: path.join(other, ".git"), GIT_WORK_TREE: other } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(JSON.parse(r.stdout).commits.map(c => c.subject), ["wanted"]);
+})));
+
+test("the fixtures of these tests never write into the repository an inherited GIT_DIR names", () => withRepo((decoy) => {
+  const config = path.join(decoy, ".git", "config"), before = fs.readFileSync(config, "utf8");
+  const script = `require(${JSON.stringify(path.join(__dirname, "_git-env.js"))});` +
+    `require("child_process").execFileSync("git", ["-C", ${JSON.stringify(os.tmpdir())}, "-c", "safe.directory=*", "config", "--local", "x.y", "z"], { stdio: "ignore" })`;
+  spawnSync(process.execPath, ["-e", script], { env: { ...process.env, GIT_DIR: path.join(decoy, ".git"), GIT_WORK_TREE: decoy } });
+  assert.strictEqual(fs.readFileSync(config, "utf8"), before);
+}));

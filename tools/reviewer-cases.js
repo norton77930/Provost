@@ -310,7 +310,7 @@ async function commitsMode() {
     rows.forEach(r => console.log(cols.map(c => cell(r[c]).replace(/[\t\r\n]+/g, " ")).join("\t")));
   } else {
     console.log("| " + cols.join(" | ") + " |"); console.log("|" + cols.map(() => "---").join("|") + "|");
-    rows.forEach(r => console.log("| " + cols.map(c => cell(r[c]).replace(/\|/g, "\|").replace(/[\r\n]+/g, " ")).join(" | ") + " |"));
+    rows.forEach(r => console.log("| " + cols.map(c => cell(r[c]).replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ")).join(" | ") + " |"));
   }
   console.error(`\n${rows.length} rows; merge=${n.merge}; size=${n.size}; young=${n.young}; fixed=${n.fixed}; dup=${n.dup}`);
 }
