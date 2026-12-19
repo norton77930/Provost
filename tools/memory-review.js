@@ -9,7 +9,8 @@
 //   C1 overdue follow-up: a follow-up keyword followed within 60 characters by a date on or before today, in a
 //      sentence not marked done/completed/superseded/PASS; the date that opens a line is a history stamp, never counted
 //   C2 bloated file: over --max-file-kb, or more than --max-dated paragraphs that start with a date
-//   C3 index health: MEMORY.md missing or over --max-index-kb, broken links, .md files the index does not link
+//   C3 index health: MEMORY.md missing or over --max-index-kb, broken links, .md files the index does not link,
+//      .md files that cannot be read (the other files are still checked)
 //   C4 stale status words: CURRENT, PENDING, NOT merged, NOT installed, uncommitted in a file not modified for more than --stale-days
 // Read-only: it writes, renames and touches nothing, not even a temp file. Exit 0 on success (findings are not
 // errors), 2 on bad arguments or an unreadable config dir.
@@ -68,7 +69,9 @@ function discover() {
     const dir = path.join(root, slug, "memory");
     try {
       if (!fs.statSync(dir).isDirectory()) continue;
-      const files = fs.readdirSync(dir).filter(n => /\.md$/i.test(n) && fs.statSync(path.join(dir, n)).isFile()).sort();
+      // One that cannot be stat'ed (denied, dangling link, just deleted) stays in: load reports it.
+      const isFile = n => { try { return fs.statSync(path.join(dir, n)).isFile(); } catch { return true; } };
+      const files = fs.readdirSync(dir).filter(n => /\.md$/i.test(n) && isFile(n)).sort();
       if (files.length) dirs.push({ slug, dir, files });
     } catch { /* no memory dir, or unreadable: not a memory dir */ }
   }
@@ -101,13 +104,22 @@ const DONE = /\b(done|completed|superseded)\b/i;
 const PASS = /\bPASS\b/;
 const MAX_GAP = 60; // characters between the end of the keyword and the start of the date
 
-// Valid dates in a sentence, with their offset in it: YYYY-MM-DD, ~YYYY-MM-DD and ~MM-DD (year of the file's modified date).
-function datesIn(sentence, defaultYear) {
+// The valid ~MM-DD nearest to the modified date, so "~01-15" written in December is next January; null when none is valid.
+function nearest(mm, dd, modified) {
+  const year = +modified.slice(0, 4), from = dayNum(modified);
+  const days = [year - 1, year, year + 1].filter(y => validYmd(y, +mm, +dd)).map(y => `${y}-${mm}-${dd}`);
+  return days.sort((a, b) => Math.abs(dayNum(a) - from) - Math.abs(dayNum(b) - from))[0] || null;
+}
+
+// Valid dates in a sentence, with their offset in it: YYYY-MM-DD, ~YYYY-MM-DD and ~MM-DD (the year nearest the file's modified date).
+function datesIn(sentence, modified) {
   const out = [];
   for (const m of sentence.matchAll(/(?<![\d-])~?(\d{4})-(\d{2})-(\d{2})(?!\d)/g))
     if (validYmd(+m[1], +m[2], +m[3])) out.push({ ymd: `${m[1]}-${m[2]}-${m[3]}`, idx: m.index });
-  for (const m of sentence.matchAll(/~(\d{2})-(\d{2})(?![\d-])/g))
-    if (validYmd(defaultYear, +m[1], +m[2])) out.push({ ymd: `${defaultYear}-${m[1]}-${m[2]}`, idx: m.index });
+  for (const m of sentence.matchAll(/~(\d{2})-(\d{2})(?![\d-])/g)) {
+    const ymd = nearest(m[1], m[2], modified);
+    if (ymd) out.push({ ymd, idx: m.index });
+  }
   return out;
 }
 
@@ -117,7 +129,6 @@ const STAMP = /^\s*(?:[-*+]\s+|#{1,6}\s+)?(?:\*\*|__|\*|_)?\s*(?:[A-Za-z]+\s*\(|
 const stampIdx = line => { const m = STAMP.exec(line); return m ? m[0].length - 10 - m[1].length : -1; };
 
 function checkC1(f, add) {
-  const year = +f.modified.slice(0, 4);
   f.lines.forEach((line, i) => {
     const stamp = stampIdx(line);
     let start = 0;
@@ -128,7 +139,7 @@ function checkC1(f, add) {
       if (DONE.test(sentence) || PASS.test(sentence)) continue;
       // The keyword must come before the date, at most MAX_GAP characters away; the line's stamp date never counts.
       const keywordEnds = [...sentence.matchAll(new RegExp(FOLLOW_UP.source, "gi"))].map(k => k.index + k[0].length);
-      const dates = datesIn(sentence, year)
+      const dates = datesIn(sentence, f.modified)
         .filter(d => sentenceStart + d.idx !== stamp && keywordEnds.some(end => end <= d.idx && d.idx - end <= MAX_GAP))
         .map(d => d.ymd).sort();
       if (!dates.length) continue;
@@ -195,10 +206,14 @@ const CHECKS = { C1: "overdue follow-ups", C2: "bloated files", C3: "index healt
 const scanned = discover().map(d => {
   const found = [];
   const add = (check, file, line, reason, text) => found.push({ check, file, line, reason, excerpt: excerpt(text) });
-  const loaded = d.files.map(n => load(d.dir, n));
+  const unreadable = new Set();
+  const loaded = d.files.flatMap(n => {
+    try { return [load(d.dir, n)]; }
+    catch (e) { unreadable.add(n); add("C3", n, 1, `${n} cannot be read (${e.code || e.message})`, ""); return []; }
+  });
   const byName = new Map(loaded.map(f => [f.name, f]));
   for (const f of loaded) { checkC1(f, add); checkC2(f, add); checkC4(f, byName, add); }
-  checkC3(d, byName, add);
+  if (!unreadable.has("MEMORY.md")) checkC3(d, byName, add);
   found.sort((a, b) => a.check.localeCompare(b.check) || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0) || a.line - b.line);
   return { slug: d.slug, path: d.dir, findings: found };
 });

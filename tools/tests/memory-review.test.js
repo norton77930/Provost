@@ -135,6 +135,16 @@ test("C1 reads ~MM-DD with the year of metadata.modified, else of the file mtime
   assert.deepStrictEqual(by("c.md"), ["2024-03-01"]);
 });
 
+test("C1 reads ~MM-DD as the year nearest the modified date, so it can cross New Year both ways", () => {
+  const dates = (modified, text, today) => {
+    const config = oneProject({ "a.md": mem(modified, text) });
+    return findings(json(config, "--today", today), "C1").map(x => x.reason.match(/\d{4}-\d{2}-\d{2}/)[0]);
+  };
+  assert.deepStrictEqual(dates("2026-12-10", "Re-check ~01-15 here.", "2026-12-19"), []);
+  assert.deepStrictEqual(dates("2026-12-10", "Re-check ~01-15 here.", "2027-01-20"), ["2027-01-15"]);
+  assert.deepStrictEqual(dates("2027-01-05", "Re-check ~12-20 here.", "2027-01-06"), ["2026-12-20"]);
+});
+
 test("C1 ignores dated history lines (real false positives from a live memory dir)", () => {
   const body = [
     "2026-10-26 recheck (window 10-14..10-23, 300K): compaction settings main -45.6%",
@@ -317,4 +327,24 @@ test("read-only: every file's content and mtime is unchanged after a run", () =>
   assert.strictEqual(run(config).status, 0);
   assert.strictEqual(run(config, "--json").status, 0);
   assert.strictEqual(snap(), before);
+});
+
+// Makes fs.<method> throw for the project p's a.md, as a file that is denied, dangling or just deleted does.
+test("one memory file that cannot be read is reported; the rest of the report still comes out", () => {
+  for (const method of ["statSync", "readFileSync"]) {
+    const config = oneProject({ "a.md": mem("2026-11-15", "x"), "b.md": mem("2026-11-15", "Re-check 2026-11-01 here.") });
+    put(config, "q", "MEMORY.md", "no links\n");
+    const hook = path.join(config, "hook.js");
+    fs.writeFileSync(hook, `const fs = require("fs"), real = fs.${method};
+fs.${method} = (p, ...a) => {
+  if (/p.memory.a\\.md$/.test(String(p))) throw Object.assign(new Error("denied"), { code: "EACCES" });
+  return real(p, ...a);
+};`);
+    const r = spawnSync(process.execPath, ["-r", hook, TOOL, "--config", config, "--today", TODAY, "--json"], { encoding: "utf8" });
+    assert.strictEqual(r.status, 0, method + ": " + r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.deepStrictEqual(out.dirs.map(d => d.slug), ["p", "q"], method);
+    assert.deepStrictEqual(findings(out, "C3").map(f => [f.file, f.reason]), [["a.md", "a.md cannot be read (EACCES)"]], method);
+    assert.strictEqual(findings(out, "C1").length, 1, method);
+  }
 });

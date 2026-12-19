@@ -1,5 +1,6 @@
 // Tests for tools/reviewer-eval.js (#79). Run: node --test tools/tests/
 // The tool resolves ~/.claude from os.homedir(), so each run gets a temp HOME/USERPROFILE.
+require("./_git-env.js");
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs"), path = require("path"), os = require("os");

@@ -1,5 +1,6 @@
 // Tests for tools/reviewer-cases.js candidates (#80). Run: node --test tools/tests/
 // The tool reads sessions from os.homedir()/.claude/projects, so each run gets a temp HOME/USERPROFILE.
+require("./_git-env.js");
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs"), path = require("path"), os = require("os");
@@ -250,4 +251,22 @@ test("patch-id output parses the same when delivered in arbitrary chunks", () =>
   // no trailing newline: the last line still counts
   const noNl = Buffer.from(text.trimEnd(), "utf8");
   assert.deepStrictEqual(parse([noNl.subarray(0, 50), noNl.subarray(50)]), want);
+});
+
+test("commits escapes | in the default Markdown table, so every row keeps the header's columns", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "provost-casestest-")), repo = path.join(root, "repo");
+  try {
+    fs.mkdirSync(repo);
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    commit(repo, "init.txt", "chore: init", T0);
+    fs.writeFileSync(path.join(repo, "big.txt"), lines(300, "a"));
+    commit(repo, "a.txt", "feat: a | b", T0 + 1000);
+    const r = spawnSync(process.execPath, [TOOL, "commits", "--repo", repo], { encoding: "utf8", env: { ...process.env, HOME: root, USERPROFILE: root } });
+    assert.strictEqual(r.status, 0, r.stderr);
+    const cells = l => l.split(/(?<!\\)\|/).length;
+    const table = r.stdout.split("\n").filter(l => l.startsWith("|"));
+    assert.strictEqual(table.length, 3, r.stdout);
+    assert.ok(table[2].includes("feat: a \\| b"), table[2]);
+    assert.strictEqual(cells(table[2]), cells(table[0]));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

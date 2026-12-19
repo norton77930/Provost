@@ -2,6 +2,8 @@
 // reads only commit messages; with --list it prints each agent commit's short hash, state, kinds
 // and the first 60 characters of the subject, never the body.
 // Usage: node count_verified.js [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--list] [--json] <repo> [<repo> ...]
+// A date covers that whole local day: --since from 00:00:00, --until to 23:59:59 (git alone would fill a bare date
+// in with the time of the run). Variables such as GIT_DIR are dropped, so <repo> is always the repository read.
 // Agent commit: a body line starting with `Claude-Session:` or `Co-Authored-By: Claude` (any case).
 // Trailer: the last body line starting with `Verified:`. State is `verified` (at least one known
 // kind), `none` (with a reason after an em dash, `--` or `-`, or without), `malformed` (no known
@@ -28,6 +30,12 @@ for (let i = 0; i < args.length; i++) {
   } else repos.push(a);
 }
 if (!repos.length) { console.error(USAGE); process.exit(2); }
+
+// A bare date gets an explicit time; any other form goes to git as given.
+const cutoff = (v, time) => /^\d{4}-\d{1,2}-\d{1,2}$/.test(v) ? `${v} ${time}` : v;
+
+const env = { ...process.env };
+for (const name of (spawnSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).stdout || "").split(/\s+/).filter(Boolean)) delete env[name];
 
 function parse(body) {
   let value = null;
@@ -64,9 +72,9 @@ function add(c, p) {
 const seen = new Set(), commits = [], total = blank(), rows = [];
 for (const repo of repos) {
   const gitArgs = ["-C", repo, "log", "--all", "--format=%H%x1f%s%x1f%B%x1e"];
-  if (since) gitArgs.push(`--since=${since}`);
-  if (until) gitArgs.push(`--until=${until}`);
-  const r = spawnSync("git", gitArgs, { encoding: "utf8", maxBuffer: 1 << 28 });
+  if (since) gitArgs.push(`--since=${cutoff(since, "00:00:00")}`);
+  if (until) gitArgs.push(`--until=${cutoff(until, "23:59:59")}`);
+  const r = spawnSync("git", gitArgs, { encoding: "utf8", maxBuffer: 1 << 28, env });
   if (r.error || r.status !== 0) {
     console.error(`git log failed for ${repo}: ${r.error ? r.error.message : (r.stderr || "").trim()}`);
     process.exit(1);
