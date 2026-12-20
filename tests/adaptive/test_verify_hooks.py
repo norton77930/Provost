@@ -119,7 +119,13 @@ class VerifyHooksTest(unittest.TestCase):
         return {name: status for status, name in re.findall(r"^(PASS|FAIL|SKIP) (\S+)", run.stdout, re.M)}
 
     def calls(self):
-        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        calls, lines = [], self.log.read_text(encoding="utf-8").splitlines()
+        for line in lines:
+            try:
+                calls.append(json.loads(line))
+            except ValueError as error:  # name the line by its start only: the whole one holds the environment
+                self.fail(f"call log: {error}; lines (length, start): {[(len(x), x[:40]) for x in lines]}")
+        return calls
 
     def left(self):
         return list(self.tmp.iterdir())
