@@ -23,7 +23,7 @@ BASH = (os.environ.get("PROVOST_TEST_BASH")
 # (start: --session-id; compact: --resume with /compact; answer: any other --resume; new: neither).
 # __MARKER__ and __WORK__ are the `next` and work_id of the card the tool wrote to card.json beside the settings file.
 FAKE_CLAUDE = r"""
-import json, os, sys, uuid
+import json, os, sys, time, uuid
 args = sys.argv[1:]
 if args == ["--version"]:
     print("9.9.9 (Claude Code)")
@@ -34,9 +34,10 @@ settings = args[args.index("--settings") + 1]
 resume = args[args.index("--resume") + 1] if "--resume" in args else None
 sid = resume or (args[args.index("--session-id") + 1] if "--session-id" in args else str(uuid.uuid4()))
 kind = ("compact" if prompt.strip() == "/compact" else "answer") if resume else ("start" if "--session-id" in args else "new")
-with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
+# a file per call: the tool runs two calls at once, and appends to one file overwrite each other on Windows
+with open(os.path.join(os.environ["FAKE_LOG"], f"{time.time_ns()}-{os.getpid()}.json"), "w", encoding="utf-8") as log:
     log.write(json.dumps({"kind": kind, "args": args, "prompt": prompt, "env": dict(os.environ), "cwd": os.getcwd(),
-                          "settings": json.load(open(settings, encoding="utf-8"))}) + "\n")
+                          "settings": json.load(open(settings, encoding="utf-8"))}))
 step = scenario[kind]
 if kind in ("start", "new"):  # Claude Code runs the SessionStart hooks, which bind the session for `record`
     import subprocess
@@ -105,7 +106,8 @@ class VerifyHooksTest(unittest.TestCase):
         self.addCleanup(force_remove, self.tmp)
         self.stub = self.root / "claude.py"
         self.stub.write_text(FAKE_CLAUDE, encoding="utf-8")
-        self.log = self.root / "calls.jsonl"
+        self.log = self.root / "calls"
+        self.log.mkdir()
 
     def run_tool(self, sc=None, *extra, env=None, claude=None):
         (self.root / "scenario.json").write_text(json.dumps(sc or scenario()), encoding="utf-8")
@@ -119,13 +121,7 @@ class VerifyHooksTest(unittest.TestCase):
         return {name: status for status, name in re.findall(r"^(PASS|FAIL|SKIP) (\S+)", run.stdout, re.M)}
 
     def calls(self):
-        calls, lines = [], self.log.read_text(encoding="utf-8").splitlines()
-        for line in lines:
-            try:
-                calls.append(json.loads(line))
-            except ValueError as error:  # name the line by its start only: the whole one holds the environment
-                self.fail(f"call log: {error}; lines (length, start): {[(len(x), x[:40]) for x in lines]}")
-        return calls
+        return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(self.log.iterdir())]
 
     def left(self):
         return list(self.tmp.iterdir())
