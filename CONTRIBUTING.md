@@ -55,6 +55,24 @@ To see how your working copy differs from your own live setup:
 python install.py check
 ```
 
+## Check the hooks against the real Claude Code
+
+```bash
+python tools/verify_hooks.py              # this repository's hooks
+python tools/verify_hooks.py --installed  # the installed runtime, read-only
+```
+
+Run it by hand before an install and after a Claude Code update; never in CI, because it needs a login and spends
+quota (about 0.01 USD on Haiku). It starts `claude -p` with your user settings ignored and only the hooks of
+`install.REGISTRATIONS`, in a temp folder with its own Provost home, and prints PASS, FAIL or SKIP per step: the
+session start hooks run, a card is recorded, `/compact` hands the card back through `SessionStart:compact`, the model
+quotes it, and a new session lists the work without its content. Exit 0 all pass, 1 a step failed, 2 it could not run
+(no claude, not logged in, API error, timeout). A failed run keeps its temp folder with the stream of each call.
+
+It does not check the acceptance gate's block: Claude Code refuses an unattended write into `.claude/`, and the gate
+only counts files the session wrote itself. `PreCompact` and `PostCompact` are seen only through their effect
+(`compaction.json`); the asynchronous `Stop` hook is cancelled when `claude -p` exits, which is not a failure.
+
 ## Pull requests
 
 Describe the change, the evidence (tests run, live check), and any behaviour

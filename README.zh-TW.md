@@ -195,6 +195,7 @@ runtime 在 `~/.claude/provost/handoffs`（若 runtime 裝在別的 provost 資�
 | [`skills/create-verification-skill/`](skills/create-verification-skill/) | `/create-verification-skill`：替專案產生 `verify-<app>` skill（啟動、情境、doctor、截圖、證據）和 feature map，其中的 state 直接當驗收 gate | `skills/create-verification-skill/` |
 | [`tools/dispatch-report.js`](tools/dispatch-report.js) | 從 transcript 統計過往派工的成本與結果 | `experiments/` |
 | [`tools/memory-review.js`](tools/memory-review.js) | 唯讀回報過期的 auto memory：逾期的後續事項、過大的檔案、索引問題、舊的狀態字 | — |
+| [`tools/verify_hooks.py`](tools/verify_hooks.py) | 用真的 `claude -p` 執行 hook（存一張卡、`/compact`、開新 session），逐步顯示 PASS 或 FAIL；手動執行，不放進 CI | — |
 | [`mods/`](mods/) | `board` 和 `idle-guard` 兩個 plugin | 用 `/plugin` 安裝 |
 | [`install.py`](install.py) | 安裝程式與唯讀漂移檢查 | — |
 

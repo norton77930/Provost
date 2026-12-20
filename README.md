@@ -309,6 +309,7 @@ See [`docs/native-handoff.md`](docs/native-handoff.md).
 | [`skills/create-verification-skill/`](skills/create-verification-skill/) | `/create-verification-skill`: generates a project's `verify-<app>` skill (launch, scenarios, doctor, capture, evidence) and a feature map whose states become acceptance gates | `skills/create-verification-skill/` |
 | [`tools/dispatch-report.js`](tools/dispatch-report.js) | Cost and outcome report of past dispatches, from transcripts | `experiments/` |
 | [`tools/memory-review.js`](tools/memory-review.js) | Read-only report of stale auto memory: overdue follow-ups, bloated files, index problems, old status words | — |
+| [`tools/verify_hooks.py`](tools/verify_hooks.py) | Runs the hooks under the real `claude -p` (a card, `/compact`, a new session) and prints PASS or FAIL per step; by hand, never in CI | — |
 | [`mods/`](mods/) | The `board` and `idle-guard` plugins | installed with `/plugin` |
 | [`install.py`](install.py) | Installer and read-only drift check | — |
 
