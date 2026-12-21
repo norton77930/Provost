@@ -114,6 +114,20 @@ class DispatchReportTests(unittest.TestCase):
         self.assertEqual(row["estCost"], "0.62")
         self.assertNotIn("mixed-model", err)
 
+    def test_5_6_models_are_priced(self):
+        jl(self.proj / f"{SESSION}.jsonl", [
+            dispatch("t1", "2026-12-22T10:00:00Z", "implementer-sonnet", "Add widget"),
+            result("t1", "2026-12-22T10:05:00Z", "a1"),
+            dispatch("t2", "2026-12-22T11:00:00Z", "implementer", "Add gadget"),
+            result("t2", "2026-12-22T11:05:00Z", "a2"),
+        ])
+        self.agent("a1", "claude-sonnet-5-6", "2026-12-22T10:00:05Z", "2026-12-22T10:04:05Z")
+        self.agent("a2", "claude-opus-5-6", "2026-12-22T11:00:05Z", "2026-12-22T11:04:05Z")
+        out, _ = self.run_report("--since", "2026-12-01", "--tsv")
+        head = out[0].split("\t")
+        rows = [dict(zip(head, r.split("\t"))) for r in out[1:]]
+        self.assertEqual([(r["model"], r["estCost"]) for r in rows], [("sonnet-5-6", "1.24"), ("opus-5-6", "2.48")])
+
     def reviews_fixture(self):
         important = "Report: 4 Important\nI1 a.py:1 bug\nI2 b.py:2 bug\nI3 c.py:3 bug\nI4 d.py:4 bug"
         disp = "Reading the report.\nDispositions: I1 fixed; I2 rejected — wrong file; I3 intentional — by design; I4 moot — superseded"

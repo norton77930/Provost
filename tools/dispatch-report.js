@@ -41,6 +41,9 @@ const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), 
 // Sonnet 5.5 cache reads dropped from 0.2 to 0.1 on 2026-10-07; earlier rows are priced at 0.1 too.
 // Haiku 5.5 uses its <=100K-prompt tier; requests over 100K cost 5x, so its estCost is a lower bound.
 const PRICES = {
+  // 5.6 costs the same as 5.5 (claude-api model docs, checked 2026-12-22).
+  "opus-5-6": [4, 5, 8, 0.2, 20],
+  "sonnet-5-6": [2, 2.5, 4, 0.1, 10],
   "opus-5-5": [4, 5, 8, 0.2, 20],
   "sonnet-5-5": [2, 2.5, 4, 0.1, 10],
   "haiku-5-5": [0.1, 0.125, 0.2, 0.01, 0.5],
