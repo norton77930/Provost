@@ -50,6 +50,7 @@ function run(cfg, env = {}) {
   for (const k of ["UNTIL", "SFROM", "SUNTIL", "NOSUB"]) delete clean[k];
   const r = spawnSync(process.execPath, [TOOL, SINCE], { encoding: "utf8", env: { ...clean, ...env } });
   assert.strictEqual(r.status, 0, r.stderr);
+  run.stderr = r.stderr;
   return r.stdout;
 }
 // " push-only  n=3 ..." -> { "push-only": 3 }
@@ -105,4 +106,26 @@ test("SFROM and SUNTIL keep only sessions whose first timestamp is in [SFROM, SU
 test("NOSUB skips subagent transcripts", () => withFixture((cfg) => {
   assert.match(run(cfg), /^ \?\s+n=1 /m);
   assert.doesNotMatch(run(cfg, { NOSUB: "1" }), /^ \?\s+n=1 /m);
+}));
+
+// Rewrites the model of every fixture transcript.
+const setModel = (cfg, model) => {
+  const proj = path.join(cfg, "projects", "proj");
+  for (const f of ["sessA.jsonl", "sessB.jsonl", path.join("sessA", "subagents", "agent-x.jsonl")]) {
+    const p = path.join(proj, f);
+    fs.writeFileSync(p, fs.readFileSync(p, "utf8").replaceAll("claude-opus-5-5", model));
+  }
+};
+
+test("opus-5-6 costs the same as opus-5-5 and gives no warning", () => withFixture((cfg) => {
+  const before = run(cfg);
+  setModel(cfg, "claude-opus-5-6");
+  assert.strictEqual(run(cfg), before);
+  assert.strictEqual(run.stderr, "");
+}));
+
+test("an unpriced model is named on stderr with its main requests", () => withFixture((cfg) => {
+  setModel(cfg, "claude-opus-99");
+  run(cfg);
+  assert.match(run.stderr, /WARNING: no price for opus-99 \(5 requests\)/);
 }));

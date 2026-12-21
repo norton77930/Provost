@@ -16,11 +16,13 @@ const UNTIL = process.env.UNTIL ? Date.parse(process.env.UNTIL) : Infinity;
 const SFROM = process.env.SFROM ? Date.parse(process.env.SFROM) : -Infinity;
 const SUNTIL = process.env.SUNTIL ? Date.parse(process.env.SUNTIL) : Infinity;
 const NOSUB = !!process.env.NOSUB;
+const unpriced = {}; // main requests per model that has no PRICES entry
 const turnIds = new Set(); // turn_duration uuids (main only), deduplicated across files
 let sessKept = 0, sessSkipped = 0;
 if (Number.isNaN(SINCE)) { console.error("usage: node measure2.js <sinceISO>"); process.exit(2); }
 const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
 const PRICES = {
+  "opus-5-6": [4, 5, 8, 0.2, 20], "sonnet-5-6": [2, 2.5, 4, 0.1, 10],
   "opus-5-5": [4, 5, 8, 0.2, 20], "sonnet-5-5": [2, 2.5, 4, 0.1, 10], "haiku-5-5": [0.1, 0.125, 0.2, 0.01, 0.5],
   "sonnet-5": [2, 2.5, 4, 0.2, 10], "fable-5-1": [10, 12.5, 20, 0.25, 50], "fable-5-2": [8, 10, 16, 0.2, 40],
   "opus-5": [5, 6.25, 10, 0.5, 25], "opus-4-8": [5, 6.25, 10, 0.5, 25],
@@ -110,6 +112,7 @@ async function scan(file, kind, role, sess, fileIdx, sessReads) {
     if (kind === "main") {
       if (seenIds.has(id) && seenIds.get(id) !== fileIdx) { R.dupIds++; R.dupUsd += usd; continue; }
       seenIds.set(id, fileIdx);
+      if (!p && (u.input_tokens || 0) + w5 + w1 + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0) > 0) unpriced[e.model] = (unpriced[e.model] || 0) + 1;
       const cats = [...e.cats];
       let cls;
       if (!cats.length) cls = "text-only";
@@ -174,6 +177,8 @@ async function scan(file, kind, role, sess, fileIdx, sessReads) {
   let tot = 0, totN = 0; for (const c of Object.values(R.classes)) { tot += c.usd; totN += c.n; }
   for (const [k, c] of Object.entries(R.classes).sort((a, b) => b[1].usd - a[1].usd)) console.log(` ${k.padEnd(40)} n=${String(c.n).padStart(6)} (${(100 * c.n / totN).toFixed(1)}%) usd=${c.usd.toFixed(2).padStart(8)} (${(100 * c.usd / tot).toFixed(1)}%) out=${c.out} avgCacheRead=${Math.round(c.cr / c.n)}`);
   console.log(" TOTAL n", totN, "usd", tot.toFixed(2));
+  const names = Object.entries(unpriced).sort().map(([m, n]) => `${m} (${n} requests)`).join(", ");
+  if (names) console.error(`WARNING: no price for ${names}: counted as 0 USD; add it to PRICES`);
   const po = (R.classes["push-only"] || { n: 0 }).n;
   let cer = 0; for (const [k, c] of Object.entries(R.classes)) if (k !== "work" && k !== "text-only") cer += c.n;
   console.log(" SESSIONS kept", sessKept, "skipped", sessSkipped, "| TURNS (turn_duration, dedup)", turnIds.size, "| push-only", po, "ratio push-only/turn", (turnIds.size ? po / turnIds.size : 0).toFixed(3), "| ceremony", cer, (totN ? 100 * cer / totN : 0).toFixed(1) + "%");

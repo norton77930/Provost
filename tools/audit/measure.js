@@ -8,6 +8,7 @@ if (Number.isNaN(SINCE) || !OUT) { console.error("usage: node measure.js <sinceI
 const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
 // Price table copied from tools/dispatch-report.js (PRICES): [input, write5m, write1h, cacheRead, output] USD/MTok
 const PRICES = {
+  "opus-5-6": [4, 5, 8, 0.2, 20], "sonnet-5-6": [2, 2.5, 4, 0.1, 10],
   "opus-5-5": [4, 5, 8, 0.2, 20], "sonnet-5-5": [2, 2.5, 4, 0.1, 10], "haiku-5-5": [0.1, 0.125, 0.2, 0.01, 0.5],
   "sonnet-5": [2, 2.5, 4, 0.2, 10], "fable-5-1": [10, 12.5, 20, 0.25, 50], "fable-5-2": [8, 10, 16, 0.2, 40],
   "opus-5": [5, 6.25, 10, 0.5, 25], "opus-4-8": [5, 6.25, 10, 0.5, 25],
@@ -184,5 +185,13 @@ async function scan(file, kind, role, sessKey, proj) {
     }
   }
   fs.writeFileSync(OUT, JSON.stringify(R));
+  // Without this a new model lowers the totals unnoticed (summarize.js has the same table).
+  const unpriced = {};
+  for (const [k, U] of Object.entries(R.usage)) {
+    const model = k.split("|").pop();
+    if (!PRICES[model] && U.input + U.w5 + U.w1 + U.cr + U.out > 0) add(unpriced, model, U.req);
+  }
+  const names = Object.entries(unpriced).sort().map(([m, n]) => `${m} (${n} requests)`).join(", ");
+  if (names) console.error(`WARNING: no price for ${names}: missing from every USD total; add it to PRICES`);
   console.log("done", JSON.stringify(R.files));
 })();
